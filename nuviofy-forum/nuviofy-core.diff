@@ -1,0 +1,2389 @@
+diff --git a/.gitignore b/.gitignore
+index 2401074..c31ba0a 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -64,6 +64,7 @@ listas-p*.txt
+ !/INSTALAR.md
+ !/AVISOS.md
+ !/REVIEW.md
++!/SELF_HOSTED_SERVER.md
+ /docs/*.md
+ /design/**/*.md
+ /tests/*.md
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 1c32678..c8391e3 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -53,6 +53,7 @@
+         android:allowBackup="false"
+         android:largeHeap="true"
+         android:usesCleartextTraffic="true"
++        android:networkSecurityConfig="@xml/network_security_config"
+         android:hasCode="true"
+         android:extractNativeLibs="true"
+         android:theme="@style/Tema.Nuvio">
+diff --git a/android/app/src/main/java/casa/nuviofy/tv/NuvioActivity.kt b/android/app/src/main/java/casa/nuviofy/tv/NuvioActivity.kt
+index f3994d7..ddf2d6e 100644
+--- a/android/app/src/main/java/casa/nuviofy/tv/NuvioActivity.kt
++++ b/android/app/src/main/java/casa/nuviofy/tv/NuvioActivity.kt
+@@ -1093,7 +1093,7 @@ class NuvioActivity : SDLActivity() {
+     }
+ 
+     // Called by the C (android_st_teclado). Does not block.
+-    // `pedido` = max | tipo << 16 (tipo: 0 text, 1 e-mail, 2 password; ST_IME_* in src/sistexto.h).
++    // `pedido` = max | tipo << 16 (tipo: 0 text, 1 e-mail, 2 password, 3 URL; ST_IME_* in src/sistexto.h).
+     // Password: keyboard with no suggestions and no learning of the text.
+     fun abrirTeclado(inicial: String, pedido: Int): Boolean {
+         val max = pedido and 0xFFFF
+@@ -1104,6 +1104,9 @@ class NuvioActivity : SDLActivity() {
+             c.inputType = when (tipo) {
+                 1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                 2 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
++                // Server address (self-host): "/" and "." on the first page, no autocorrect.
++                3 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
++                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                 else -> InputType.TYPE_CLASS_TEXT
+             }
+             c.setSingleLine(true)
+diff --git a/android/app/src/main/res/xml/network_security_config.xml b/android/app/src/main/res/xml/network_security_config.xml
+new file mode 100644
+index 0000000..84c1935
+--- /dev/null
++++ b/android/app/src/main/res/xml/network_security_config.xml
+@@ -0,0 +1,17 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Same behaviour as usesCleartextTraffic="true" (self-hosted servers on the LAN often use
++     plain http://), plus user-installed CAs in debug builds only, for testing a self-hosted
++     server behind a private CA. Release builds trust the system store alone. -->
++<network-security-config>
++    <base-config cleartextTrafficPermitted="true">
++        <trust-anchors>
++            <certificates src="system" />
++        </trust-anchors>
++    </base-config>
++    <debug-overrides>
++        <trust-anchors>
++            <certificates src="system" />
++            <certificates src="user" />
++        </trust-anchors>
++    </debug-overrides>
++</network-security-config>
+diff --git a/src/addonslocal.c b/src/addonslocal.c
+new file mode 100644
+index 0000000..fa25e7b
+--- /dev/null
++++ b/src/addonslocal.c
+@@ -0,0 +1,69 @@
++#include "addonslocal.h"
++#include "addons.h"
++#include "dados.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define ARQ_ADDONS_LOCAIS "addons-locais.txt"
++
++// 128 addons of ~2 KB each: on the heap, not on the drawing thread's stack.
++static AddonRemoto *lista(void) {
++  static AddonRemoto *l;
++  if (!l) l = calloc(ADDONS_MAX, sizeof *l);
++  return l;
++}
++
++// A tab or a line break in a name would break the line format: they become spaces.
++static void limparNome(char *s) {
++  for (; *s; s++) if (*s == '\t' || *s == '\n' || *s == '\r') *s = ' ';
++}
++
++void addonslocal_carregar(void) {
++  AddonRemoto *l = lista();
++  char *t = dados_ler(ARQ_ADDONS_LOCAIS), *p, *fim;
++  int n = 0;
++  if (!t || !l) { free(t); return; }
++  for (p = t; *p && n < ADDONS_MAX; p = fim) {
++    char *c1, *c2;
++    fim = strchr(p, '\n');
++    if (fim) *fim++ = 0; else fim = p + strlen(p);
++    c1 = strchr(p, '\t');
++    c2 = c1 ? strchr(c1 + 1, '\t') : NULL;
++    if (!c1 || !c2) continue;
++    *c1 = *c2 = 0;
++    if (c2[1] == 0) continue;
++    memset(&l[n], 0, sizeof l[n]);
++    l[n].ativo = p[0] == '1';
++    snprintf(l[n].nome, sizeof l[n].nome, "%s", c1 + 1);
++    snprintf(l[n].url, sizeof l[n].url, "%s", c2 + 1);
++    { size_t u = strlen(l[n].url);
++      if (u && l[n].url[u - 1] == '\r') l[n].url[u - 1] = 0; }
++    if (l[n].url[0]) n++;
++  }
++  free(t);
++  if (n) addons_definir_lista(l, n);
++  printf("[addons] lista local: %d addon(s)\n", n);
++}
++
++int addonslocal_gravar(void) {
++  AddonRemoto *l = lista();
++  int n, i, ok;
++  size_t tam = 0, usado = 0;
++  char *buf;
++  if (!l) return 0;
++  n = addons_exportar(l, ADDONS_MAX);
++  for (i = 0; i < n; i++) tam += strlen(l[i].nome) + strlen(l[i].url) + 8;
++  buf = malloc(tam + 1);
++  if (!buf) return 0;
++  buf[0] = 0;
++  for (i = 0; i < n; i++) {
++    limparNome(l[i].nome);
++    usado += (size_t)snprintf(buf + usado, tam + 1 - usado, "%d\t%s\t%s\n",
++                              l[i].ativo ? 1 : 0, l[i].nome, l[i].url);
++  }
++  ok = dados_gravar(ARQ_ADDONS_LOCAIS, buf);
++  free(buf);
++  dados_sincronizar_logo();
++  return ok;
++}
+diff --git a/src/addonslocal.h b/src/addonslocal.h
+new file mode 100644
+index 0000000..d61261f
+--- /dev/null
++++ b/src/addonslocal.h
+@@ -0,0 +1,18 @@
++#ifndef NV_ADDONSLOCAL_H
++#define NV_ADDONSLOCAL_H
++
++// ADDONS OF LOCAL-ONLY MODE (sessao.h, "Usar sem conta"). With an account the list comes from
++// the account (sync.c); without one there is nowhere to fetch it from, so the addons the person
++// adds on this TV are kept here, in addons-locais.txt (dados.h), one per line:
++//   <1|0 enabled>\t<name>\t<manifest URL>
++// They belong to this TV only and are never sent anywhere.
++
++// Applies the saved list over whatever the package brought (art/addons.txt). A missing or empty
++// file keeps the package list. Main thread.
++void addonslocal_carregar(void);
++
++// Saves the CURRENT list (addons_exportar), including what was turned on or off. Main thread.
++// Returns 1 when written.
++int addonslocal_gravar(void);
++
++#endif
+diff --git a/src/addonsui.c b/src/addonsui.c
+index cbaf59e..429b81a 100644
+--- a/src/addonsui.c
++++ b/src/addonsui.c
+@@ -9,6 +9,7 @@
+ #include "sync.h"
+ #include "ajustes.h"
+ #include "ilha.h"
++#include "addonslocal.h"
+ #include "sessao.h"
+ #include "fontefalha.h"
+ #include "streams.h"
+@@ -119,7 +120,13 @@ void addonsui_abrir(void) {
+ //
+ // ON LEAVING THE SCREEN, not on each key: whoever turns five addons on at once pays one cycle and not five. The cycle takes ~20 s on this TV, so the difference is not theoretical.
+ int addonsui_quer_sair(void) {
+-  if (sair && mexeu) { mexeu = 0; desc_tirar_fileiras_de_addons_ausentes(); desc_repetir(); }
++  if (sair && mexeu) {
++    mexeu = 0;
++    // Local-only mode keeps the on/off of each addon on this TV (addonslocal.h); with an account
++    // the sync carries it.
++    if (sessao_local() && !sessao_logada()) addonslocal_gravar();
++    desc_tirar_fileiras_de_addons_ausentes(); desc_repetir();
++  }
+   return sair;
+ }
+ 
+@@ -127,7 +134,8 @@ int addonsui_quer_sair(void) {
+ static void sincronizar(void) {
+   if (!sessao_logada()) {
+     ilha_avisar("sync-addons", ILHA_INFO, "aj_rotate-cw",
+-                i18n("Entre na conta Nuvio para sincronizar os addons."), 4000u, 0);
++                i18n(sessao_local() ? "Sem conta, os addons ficam só nesta TV."
++                                    : "Entre na conta Nuvio para sincronizar os addons."), 4000u, 0);
+     return;
+   }
+   if (sync_manual_addons_rodando()) return;   // already on air: the button does not stack
+@@ -202,7 +210,7 @@ static void ok(void) {
+   }
+   if (foco == 0) {
+     if (confRodando) snprintf(aviso, sizeof aviso, "%s", i18n("Conferindo o endereço…"));
+-    else if (!sessao_logada()) dizer(SYNC_ADD_SEM_CONTA, NULL);
++    else if (!sessao_logada() && !sessao_local()) dizer(SYNC_ADD_SEM_CONTA, NULL);
+     else pedirEndereco();
+   }
+   else if (foco == n + PRIMEIRO) sincronizar();
+diff --git a/src/ajustes.c b/src/ajustes.c
+index 15a00c3..8ef3045 100644
+--- a/src/ajustes.c
++++ b/src/ajustes.c
+@@ -2751,8 +2751,10 @@ int ajustes_foco_no_indice(void) { return focoIndice; }
+ // `sairArmado` guarda QUAL linha esta armada (0 = nenhuma; nenhuma das tres
+ // e a opcao 0 do enum).
+ static int sairArmado;
++// Local-only mode (sessao.h): the "Sair da conta" row becomes "Entrar em uma conta" and wipes nothing.
++static int ajModoLocal(void) { return sessao_local() && !sessao_logada(); }
+ static int pedeConfirmacao(int op) {
+-  return op == AJ_SAIR || op == AJ_IPTV_REMOVER || op == AJ_STALKER_LIMPAR || op == AJ_XTREAM_LIMPAR || op == AJ_M3U_LIMPAR || op == AJ_JF_SAIR ||
++  return (op == AJ_SAIR && !ajModoLocal()) || op == AJ_IPTV_REMOVER || op == AJ_STALKER_LIMPAR || op == AJ_XTREAM_LIMPAR || op == AJ_M3U_LIMPAR || op == AJ_JF_SAIR ||
+          op == AJ_EM_SAIR || op == AJ_PX_SAIR;
+ }
+ 
+@@ -7223,6 +7225,7 @@ static const char *rotuloOpcao(int op) {
+   if(op==AJ_IPTV_CANCELAR && !iptvForm.nova)return "Voltar";
+   if (op == AJ_FALHA_ADDON_LIMITE && faAddonEditar[0]) return faAddonTitulo;
+   if (op == AJ_ATUALIZAR && !atualizacao_nova()[0]) return "Procurar atualização";
++  if (op == AJ_SAIR && ajModoLocal()) return "Entrar em uma conta";
+   if (rotuloNovo(op)) return rotuloNovo(op);
+   return OPCOES[op].rotulo;
+ }
+@@ -7637,6 +7640,7 @@ static const char *textoLeitura(int op) {
+   // voltar: o login fala com o mesmo servidor (#215 — a pessoa saiu para
+   // "consertar" os addons sumidos e nao conseguiu entrar de novo). A linha
+   // armada diz isso antes do segundo OK.
++  if (op == AJ_SAIR && ajModoLocal()) return i18n("Usando sem conta");
+   if (op == AJ_SAIR)
+     return sairArmado != op ? ""
+          : sync_servidor_fora() ? i18n("Servidor da conta fora do ar: OK de novo sai mesmo assim")
+@@ -8424,7 +8428,9 @@ static const char *ajudaOpcaoBase(int op) {
+     case AJ_WETRAKR: return "Conecta a sua conta do WeTrakr: o que você assiste aparece lá e fica marcado como visto ao chegar ao fim. Só envia, não lê.";
+     case AJ_FLOPPY: return "Conecta o seu servidor Floppy: o que você assiste vai para o diário dele. Só envia, não lê.";
+     case AJ_DISCORD: return "Mostra no seu perfil do Discord o que você está assistindo, com o cartaz e o tempo. Só sai alguma coisa enquanto um vídeo toca neste perfil.";
+-    case AJ_SAIR: return "Sai da conta nesta TV e apaga daqui a sessão, os addons e o progresso guardados.";
++    case AJ_SAIR:
++      return ajModoLocal() ? "Abre a tela de entrada para usar uma conta Nuvio. Os addons adicionados nesta TV continuam guardados."
++                           : "Sai da conta nesta TV e apaga daqui a sessão, os addons e o progresso guardados.";
+     case AJ_LIMPAR_CACHE: return "Remove arquivos temporários. Mantém perfis, contas, progresso e addons.";
+     case AJ_ESPACO: return "Uso atual de memória pelo cache de imagens, não espaço ocupado no armazenamento da TV.";
+     case AJ_TEX_MB: return "Quanta memória o cache de imagens pode usar. Automático escolhe pela RAM da TV. Um valor acima do que esta TV suporta é reduzido ao máximo dela — o painel ao lado mostra o teto em vigor.";
+@@ -8580,7 +8586,8 @@ static const char *efeitoOpcao(int op) {
+     case AJ_STALKER_LIMPAR: case AJ_XTREAM_LIMPAR:
+       return "Pede o OK duas vezes. Para voltar a usar é preciso digitar tudo de novo.";
+     case AJ_SAIR:
+-      return "Pede o OK duas vezes. Para voltar é preciso entrar de novo pelo QR.";
++      return ajModoLocal() ? "Para voltar a usar sem conta, escolha Usar sem conta na tela de entrada."
++                           : "Pede o OK duas vezes. Para voltar é preciso entrar de novo pelo QR.";
+     case AJ_SALVOS_DEST:
+       return "Escolhe de onde vem a Biblioteca e para onde o + também publica. A lista desta TV recebe o título em todos os casos.";
+     case AJ_WETRAKR:
+@@ -10572,27 +10579,17 @@ static void eventoTela(const SDL_Event *e) {
+       if (discord_estado() == DIS_LIGADO) discord_esquecer(); else discord_comecar();
+       return;
+     }
++    if (focoOp == AJ_SAIR && ajModoLocal()) {
++      // Local-only mode: back to the login screen; nothing on this TV is erased.
++      sessao_sair_local();
++      sair = 1;
++      return;
++    }
+     if (focoOp == AJ_SAIR) {
+       // Sair apaga a sessao do disco. Chega aqui so no SEGUNDO OK (ver
+       // pedeConfirmacao, acima): o primeiro arma e a linha diz o que o
+       // proximo faz; qualquer movimento desarma (focar).
+-      sessao_sair();
+-      traktauth_esquecer();
+-      simklauth_esquecer();
+-      simkl_esquecer();
+-      floppy_esquecer();
+-      wetrakr_esquecer();   // Casa (2026-12-14)
+-      // A ordem e o liga/desliga das fileiras sao da home de QUEM SAIU, como a
+-      // ordem que vem da conta (ver catordem_esquecer). Sem isto, a proxima
+-      // pessoa herda a home montada pela anterior.
+-      fil_esquecer();
+-      // As listas FIXADAS tambem sao da conta que saiu: uma lista do Trakt
+-      // presa na Biblioteca continuaria ali, com o nome de quem foi embora, e
+-      // a fileira dela na home tentaria buscar itens com o token novo.
+-      lst_esquecer_conta();
+-      // A sessao sozinha nao basta: addons, Trakt, perfil e progresso ficariam
+-      // para a proxima pessoa. Ver o cabecalho de sync_esquecer_usuario.
+-      sync_esquecer_usuario();
++      ajustes_esquecer_conta();
+       sair = 1;   // volta para a home, que cai no login no proximo quadro
+     }
+   }
+@@ -10603,6 +10600,29 @@ static void eventoTela(const SDL_Event *e) {
+ 
+ }
+ 
++// EVERYTHING that belongs to the account on this TV: the "Sair da conta" row and the
++// self-hosted server switch (servidor.c, via servidor_ao_trocar) both wipe through here, so a
++// new server never inherits the previous one's session, Trakt, addons or home.
++void ajustes_esquecer_conta(void) {
++  sessao_sair();
++  traktauth_esquecer();
++  simklauth_esquecer();
++  simkl_esquecer();
++  floppy_esquecer();
++  wetrakr_esquecer();   // Casa (2026-12-14)
++  // A ordem e o liga/desliga das fileiras sao da home de QUEM SAIU, como a
++  // ordem que vem da conta (ver catordem_esquecer). Sem isto, a proxima
++  // pessoa herda a home montada pela anterior.
++  fil_esquecer();
++  // As listas FIXADAS tambem sao da conta que saiu: uma lista do Trakt
++  // presa na Biblioteca continuaria ali, com o nome de quem foi embora, e
++  // a fileira dela na home tentaria buscar itens com o token novo.
++  lst_esquecer_conta();
++  // A sessao sozinha nao basta: addons, Trakt, perfil e progresso ficariam
++  // para a proxima pessoa. Ver o cabecalho de sync_esquecer_usuario.
++  sync_esquecer_usuario();
++}
++
+ static void aj2Atualizar(float dt);
+ void ajustes_fontes_atualizar(void) {
+   const char *fonteStatus = legfontes_atualizar();
+diff --git a/src/ajustes.h b/src/ajustes.h
+index 286c691..a2f0de1 100644
+--- a/src/ajustes.h
++++ b/src/ajustes.h
+@@ -29,6 +29,9 @@ void ajustes_dir(const char *dir);
+ void ajustes_evento(const SDL_Event *e);
+ void ajustes_atualizar(float dt, Uint32 agora);
+ void ajustes_fontes_atualizar(void);
++// Wipes EVERYTHING of the account on this TV (session, Trakt/Simkl/Floppy/WeTrakr, home rows,
++// pinned lists, sync caches). "Sair da conta" and the self-hosted server switch use it.
++void ajustes_esquecer_conta(void);
+ void ajustes_desenhar(Uint32 agora);
+ int  ajustes_quer_sair(void);
+ // 1 quando a linha "Addons" foi acionada. Lido e zerado na chamada.
+diff --git a/src/app.c b/src/app.c
+index 571dffa..6ff21bf 100644
+--- a/src/app.c
++++ b/src/app.c
+@@ -31,6 +31,7 @@
+ #include "pluginsui.h"
+ #include "login.h"
+ #include "sessao.h"
++#include "addonslocal.h"
+ #include "perfis.h"
+ #include "fontevolta.h"
+ #include "cacheboost.h"
+@@ -4118,6 +4119,11 @@ int app_iniciar(const char *dirArte) {
+       arranque_etapa("app_iniciar/perfilsel_continuar_ativo");
+       perfilsel_continuar_ativo();
+     }
++  } else if (sessao_local()) {
++    // LOCAL-ONLY MODE (sessao.h): the home with what this TV keeps, no account cycle.
++    // (Its addons are loaded in main.c, after the package list: addonslocal.h.)
++    tela = TELA_HOME;
++    perfilsel_continuar_ativo();
+   } else {
+     tela = TELA_LOGIN;
+     arranque_etapa("app_iniciar/login_iniciar");
+@@ -5062,7 +5068,17 @@ void app_atualizar(float dt, Uint32 agora) {
+     // A troca so acontece AQUI, quando a sessao existe de verdade — nao no
+     // instante em que o servidor respondeu. Assim a home nunca abre com uma
+     // sessao pela metade.
++    if (login_local()) {
++      // "Usar sem conta": straight to the home, as a restart in local mode does.
++      addonslocal_carregar();
++      desc_repetir();
++      tela = TELA_HOME;
++      perfilsel_continuar_ativo();
++      menu_definir_destino(MENU_INICIO);
++      return;
++    }
+     if (login_concluido()) {
++      sessao_sair_local();   // an account replaces local-only mode
+       // Logo apos entrar, o primeiro ciclo de sync: e ele que descobre quantos
+       // perfis a conta tem, e sem isso a tela de escolha nao teria o que
+       // mostrar.
+@@ -5082,7 +5098,7 @@ void app_atualizar(float dt, Uint32 agora) {
+   // Sessao perdida no meio do uso (renovacao recusada): voltar ao login e a
+   // unica saida honesta. Continuar na home mostraria o catalogo de exemplo do
+   // pacote como se fosse o da pessoa.
+-  if (!sessao_logada()
++  if (!sessao_dentro()
+ #ifdef NV_LINUX_DESKTOP
+       && !uiPreview
+ #endif
+@@ -7129,7 +7145,7 @@ void app_atualizar(float dt, Uint32 agora) {
+   avisos_atualizar(dt, agora);
+   // Lembretes de programa: so com alguem dentro do app (nao no login nem na
+   // escolha de perfil), uma conferencia por segundo no maximo.
+-  if (sessao_logada() && tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL) {
++  if (sessao_dentro() && tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL) {
+     char lid[80], lnome[120], lbase[600];
+     CatItem it;
+     glem_passo(dt, agora);
+@@ -7624,7 +7640,7 @@ void app_desenhar(Uint32 agora) {
+   // no primeiro quadro em que ele pode ser visto (ver avisos.c).
+   // (perfilsel_concluido NAO serve de guarda: "Voltar: continuar como X" sai
+   // da escolha com `sair`, nunca com `concluido`, e a central ficaria muda.)
+-  if (!registro_aberto() && !player_aberto() && sessao_logada() &&
++  if (!registro_aberto() && !player_aberto() && sessao_dentro() &&
+       tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL)
+     avisos_desenhar(agora);
+   // A ILHA DO RELOGIO (ilha.h): mesmas guardas da central — com a pessoa
+@@ -7683,7 +7699,7 @@ void app_desenhar(Uint32 agora) {
+     } else ilha_atividade_detalhes(NULL, NULL);
+   } else ilha_atividade_detalhes(NULL, NULL);
+   if (guia_atualizando_lista()) ilha_atividade(i18n("Atualizando a lista de canais…"), -1.0f);
+-  if (!registro_aberto() && !player_aberto() && sessao_logada() &&
++  if (!registro_aberto() && !player_aberto() && sessao_dentro() &&
+       tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL) {
+     ilha_relogio_visivel(relogioCabe() && ajustes_relogio_ligado());
+     ilha_posicionar(1);
+@@ -7706,7 +7722,7 @@ void app_desenhar(Uint32 agora) {
+   }
+   // O cartao do lembrete fica acima do player e da tela: e um aviso com hora.
+   CAMADA_SE(glem_cartao_aberto());
+-  if (!registro_aberto() && sessao_logada() && tela != TELA_LOGIN &&
++  if (!registro_aberto() && sessao_dentro() && tela != TELA_LOGIN &&
+       tela != TELA_ESCOLHA_PERFIL)
+     glem_desenhar(agora);
+   CAMADA_SE(recenviar_aberto());
+@@ -7736,7 +7752,7 @@ void app_desenhar(Uint32 agora) {
+   CAMADA_SE(registro_aberto());
+   registro_desenhar();
+   // A ilha do relogio fica acima do painel de registro, no canto de sempre.
+-  if (registro_aberto() && sessao_logada()) {
++  if (registro_aberto() && sessao_dentro()) {
+     ilha_relogio_visivel(ajustes_relogio_ligado());
+     ilha_pip_visivel(0);   // Casa (2026-12-12): not the last Home state under the log panel
+     ilha_posicionar(1);
+diff --git a/src/login.c b/src/login.c
+index 66a58c9..dec178b 100644
+--- a/src/login.c
++++ b/src/login.c
+@@ -3,6 +3,8 @@
+ #include "logoapp.h"
+ #include "sessao.h"
+ #include "nuvem.h"
++#include "servidor.h"
++#include "loginservidor.h"
+ #include "qrtex.h"
+ #include "gfx.h"
+ #include "text.h"
+@@ -19,7 +21,9 @@
+ 
+ // The QR is the main path, and not by taste. MEASURED in the server's response: the code has 32 hexadecimal digits and the URL ~63 characters. Nobody
+ // transcribes that from the TV to the phone without error - without the QR, this screen does not work.
+-#define LG_QR_LADO       440.0f
++// 360, not the 440 it had: the button stack under the code gained "Usar sem conta" and the screen
++// still has to end above the bottom margin. A 360 px code still reads from across the room.
++#define LG_QR_LADO       360.0f
+ #define LG_BLOCO_W      lgBlocoW()
+ #define LG_PILL_W        360.0f
+ #define LG_PILL_H         76.0f
+@@ -41,12 +45,17 @@ static float pulso;
+ // (scanning one's own screen does not work) or has no other device. The fields open the keyboard modal (teclado.h), which on Android calls the system
+ // keyboard and on TV offers the grid, dictation and the phone.
+ enum { LG_QR = 0, LG_EMAIL };
+-enum { LE_EMAIL = 0, LE_SENHA, LE_MOSTRAR, LE_ENTRAR, LE_QR, LE_N };
++enum { LE_EMAIL = 0, LE_SENHA, LE_MOSTRAR, LE_ENTRAR, LE_QR, LE_LOCAL, LE_N };
+ static int modo, foco, focoQr;
++// The server menu button ("⋮", top left, loginservidor.h), as in the official NuvioTV client: UP
++// from the first item of either screen reaches it, DOWN goes back. Separate from foco/focoQr so
++// the two screens keep their own focus underneath.
++static int menuFocado;
++static float animMenu;
+ static int campoAberto = -1;
+ static char email[TECLADO_LONGO + 1], senha[TECLADO_LONGO + 1];
+ static char aviso[160];          // erro local ("preencha..."), traduzido no desenho
+-static float animFoco[LE_N], animFocoQr[2];
++static float animFoco[LE_N], animFocoQr[3];
+ static int esperando;            // e-mail request sent, response not back yet
+ static int senhaVisivel;         // "Mostrar" na senha (campo e modal)
+ 
+@@ -64,14 +73,24 @@ static int qrTemRetry(void) {
+   SesEstado st = sessao_estado();
+   return st == SES_ERRO || st == SES_DESLOGADO;
+ }
+-static int qrN(void) { return nuvem_pronta() ? (qrTemRetry() ? 2 : 1) : 0; }
++// What the active server offers (servidor.h): the official one has both; a custom server says in
++// its /.well-known/nuvio which ones it has.
++static int temQr(void) { return nuvem_pronta() && servidor_tem_qr(); }
++static int temEmail(void) { return nuvem_pronta() && servidor_tem_email(); }
++// The QR screen's buttons, top to bottom: "Tentar de novo" (on error), "Entrar com e-mail e senha"
++// (when the server has it), "Usar sem conta" (always: sessao.h local-only mode). A build without
++// a server has only the last one.
++static int qrRetry(void) { return nuvem_pronta() && qrTemRetry(); }
++static int qrN(void) { return qrRetry() + (temEmail() ? 1 : 0) + 1; }
+ // Index of the "e-mail" button on the QR screen.
+-static int qrEmail(void) { return qrTemRetry() ? 1 : 0; }
++static int qrEmail(void) { return temEmail() ? qrRetry() : -1; }
++static int qrLocal(void) { return qrN() - 1; }
+ 
+ static void abrirEmail(void) {
+   modo = LG_EMAIL; foco = email[0] ? LE_SENHA : LE_EMAIL; aviso[0] = 0;
+ }
+ static void voltarQr(void) {
++  if (!temQr()) return;   // a custom server that signs in by e-mail only has no QR screen
+   modo = LG_QR; focoQr = 0; aviso[0] = 0;
+   apagarTexto(senha, sizeof senha);
+   if (!sessao_logada() && sessao_estado() != SES_AGUARDANDO &&
+@@ -103,18 +122,20 @@ static void enviar(void) {
+   // The password leaves the screen's memory right away: if wrong, the person types it again.
+   apagarTexto(senha, sizeof senha);
+ }
++static void entrarLocal(void);
+ static void okEmail(void) {
+   switch (foco) {
+     case LE_EMAIL: case LE_SENHA: abrirCampo(foco); break;
+     case LE_MOSTRAR: senhaVisivel = !senhaVisivel; break;
+     case LE_ENTRAR: enviar(); break;
++    case LE_LOCAL: entrarLocal(); break;
+     default: voltarQr(); break;
+   }
+ }
+ 
+ // Pointer and finger: the target sets the focus; the OK (of the pointer) does the rest.
+-static void ptFocoEmail(int i, int b) { (void)b; if (modo == LG_EMAIL) foco = i; }
+-static void ptFocoQr(int i, int b) { (void)b; if (modo == LG_QR) focoQr = i; }
++static void ptFocoEmail(int i, int b) { (void)b; if (modo == LG_EMAIL) { foco = i; menuFocado = 0; } }
++static void ptFocoQr(int i, int b) { (void)b; if (modo == LG_QR) { focoQr = i; menuFocado = 0; } }
+ 
+ static GLuint texQr;
+ static char   qrDe[512];
+@@ -180,36 +201,78 @@ void login_iniciar(void) {
+   modo = LG_QR; foco = LE_EMAIL; focoQr = 0; campoAberto = -1; aviso[0] = 0; esperando = 0;
+   senhaVisivel = 0;
+   apagarTexto(senha, sizeof senha);
++  menuFocado = 0;   // a build without a server focuses "Usar sem conta", its only button
++  animMenu = 0.0f;
++  // THE SIGN-IN SCREEN ALWAYS STARTS ON THE OFFICIAL SERVER: a private server lives only while its
++  // account is signed in. Getting here without one (app start, "Sair da conta", a session lost)
++  // forgets it; whoever wants it again types the address in the ⋮ menu.
++  if (servidor_proprio() && !sessao_logada()) servidor_esquecer();
++  lsrv_iniciar();
++  // The QR screen is the default, on the official server and on a custom one that offers it; a
++  // server with only e-mail sign-in opens on the form.
++  if (!temQr() && temEmail()) { abrirEmail(); return; }
++  if (!nuvem_pronta()) return;
+   // Requests the code RIGHT AWAY, without waiting for OK: the person who has just installed the app has nothing to decide on this screen, and an "entrar"
+   // button before the code only adds a tap and a few seconds of waiting after it.
+   if (!sessao_logada()) sessao_login_comecar();
+ }
+ 
++// The server changed (loginservidor.c already wiped the previous account): the flow restarts on
++// the new one, on the screen it supports.
++static void servidorTrocado(void) {
++  aviso[0] = 0; esperando = 0; menuFocado = 0;
++  apagarTexto(senha, sizeof senha);
++  modo = LG_QR; focoQr = 0;
++  if (!nuvem_pronta()) return;
++  if (!temQr() && temEmail()) { abrirEmail(); return; }
++  if (temQr()) sessao_login_comecar();
++}
++
++// LOCAL-ONLY MODE: no account, no server. The login flow in progress stops (no QR poll left
++// asking); app.c sees login_local() on the next frame and opens the home.
++static void entrarLocal(void) {
++  apagarTexto(senha, sizeof senha);
++  servidor_esquecer();   // local-only mode uses no server; the next sign-in starts official
++  sessao_entrar_local();
++}
++
+ void login_evento(const SDL_Event *e) {
+   SDL_Keycode k;
+   int ok, voltar;
+   if (teclado_aberto()) { teclado_evento(e); return; }
++  if (lsrv_evento(e)) return;
+   if (e->type != SDL_KEYDOWN) return;
+   k = e->key.keysym.sym;
+   ok = (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) && !e->key.repeat;
+   voltar = k == SDLK_AC_BACK || k == SDLK_ESCAPE || e->key.keysym.scancode == NV_SCANCODE_BACK;
++  if (menuFocado) {
++    if (ok) { lsrv_abrir(); return; }
++    if (k == SDLK_DOWN) { menuFocado = 0; return; }
++    if (!voltar) return;
++  }
+   if (modo == LG_EMAIL) {
+     if (voltar) { voltarQr(); return; }
+     if (sessao_estado() == SES_EMAIL) return;   // esperando o servidor
+     // Show sits to the right of the password: up/down skip it.
+-    if (k == SDLK_UP)
+-      foco = foco == LE_QR ? LE_ENTRAR : foco == LE_ENTRAR ? LE_SENHA : LE_EMAIL;
++    if (k == SDLK_UP && foco == LE_EMAIL) menuFocado = 1;
++    else if (k == SDLK_UP)
++      foco = foco == LE_LOCAL ? (temQr() ? LE_QR : LE_ENTRAR) :
++             foco == LE_QR ? LE_ENTRAR : foco == LE_ENTRAR ? LE_SENHA : LE_EMAIL;
+     else if (k == SDLK_DOWN)
+-      foco = foco == LE_EMAIL ? LE_SENHA : foco == LE_ENTRAR || foco == LE_QR ? LE_QR : LE_ENTRAR;
++      foco = foco == LE_EMAIL ? LE_SENHA :
++             foco == LE_ENTRAR ? (temQr() ? LE_QR : LE_LOCAL) :
++             foco == LE_QR || foco == LE_LOCAL ? LE_LOCAL : LE_ENTRAR;
+     else if (k == SDLK_RIGHT && foco == LE_SENHA) foco = LE_MOSTRAR;
+     else if (k == SDLK_LEFT && foco == LE_MOSTRAR) foco = LE_SENHA;
+     else if (ok) okEmail();
+     return;
+   }
+   if (k == SDLK_UP && focoQr > 0) focoQr--;
++  else if (k == SDLK_UP) menuFocado = 1;
+   else if (k == SDLK_DOWN && focoQr + 1 < qrN()) focoQr++;
+   else if (ok && qrN()) {
+     if (focoQr >= qrN()) focoQr = qrN() - 1;
++    if (focoQr == qrLocal()) { entrarLocal(); return; }
+     if (focoQr == qrEmail()) { abrirEmail(); return; }
+     // "Tentar de novo". OK only makes sense when there is something to redo. With the code on screen the only button is the e-mail one: restarting the flow would
+     // replace the code the person has just typed on the phone.
+@@ -224,7 +287,13 @@ void login_atualizar(float dt, Uint32 agora) {
+   animBotao = anim_mola(animBotao, 1.0f, dt, NV_MOLA_FOCO);
+   pulso += dt;
+   teclado_atualizar(dt, agora);
+-  r = teclado_resultado();
++  if (lsrv_atualizar(dt)) servidorTrocado();
++  // The menu's URL field takes the keyboard result before the e-mail form does.
++  if (lsrv_campo_aberto()) {
++    r = teclado_resultado();
++    if (r != TECLADO_NADA) lsrv_teclado(r);
++    r = TECLADO_NADA;
++  } else r = teclado_resultado();
+   if (r != TECLADO_NADA && campoAberto >= 0) {
+     int seguir = 0;
+     if (campoAberto == LE_SENHA) senhaVisivel = !teclado_mascarado();
+@@ -251,11 +320,15 @@ void login_atualizar(float dt, Uint32 agora) {
+     if (modo == LG_EMAIL && !sessao_logada()) foco = LE_SENHA;
+   }
+   if (focoQr >= qrN() && qrN()) focoQr = qrN() - 1;
+-  for (i = 0; i < LE_N; i++)
+-    animFoco[i] = anim_mola(animFoco[i], modo == LG_EMAIL && foco == i && !teclado_aberto() ? 1.0f : 0.0f,
+-                            dt, NV_MOLA_FOCO);
+-  for (i = 0; i < 2; i++)
+-    animFocoQr[i] = anim_mola(animFocoQr[i], modo == LG_QR && focoQr == i ? 1.0f : 0.0f, dt, NV_MOLA_FOCO);
++  { int livre = !teclado_aberto() && !lsrv_aberto() && !menuFocado;
++    for (i = 0; i < LE_N; i++)
++      animFoco[i] = anim_mola(animFoco[i], modo == LG_EMAIL && foco == i && livre ? 1.0f : 0.0f,
++                              dt, NV_MOLA_FOCO);
++    for (i = 0; i < 3; i++)
++      animFocoQr[i] = anim_mola(animFocoQr[i], modo == LG_QR && focoQr == i && livre ? 1.0f : 0.0f,
++                                dt, NV_MOLA_FOCO); }
++  animMenu = anim_mola(animMenu, menuFocado && !lsrv_aberto() && !teclado_aberto() ? 1.0f : 0.0f,
++                       dt, NV_MOLA_FOCO);
+ }
+ 
+ // Pilula de botao: cheia e clara no foco, vidro discreto fora dele.
+@@ -340,8 +413,13 @@ static void desenharEmail(float y, Uint32 agora) {
+   pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, st == SES_EMAIL ? "Entrando…" : "Entrar",
+          animFoco[LE_ENTRAR], 1.0f, ptFocoEmail, LE_ENTRAR);
+   y += LG_PILL_H + 24.0f;
+-  pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Usar o código QR",
+-         animFoco[LE_QR], 1.0f, ptFocoEmail, LE_QR);
++  if (temQr()) {
++    pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Usar o código QR",
++           animFoco[LE_QR], 1.0f, ptFocoEmail, LE_QR);
++    y += LG_PILL_H + 24.0f;
++  }
++  pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Usar sem conta",
++         animFoco[LE_LOCAL], 1.0f, ptFocoEmail, LE_LOCAL);
+   y += LG_PILL_H + 36.0f;
+   if (aviso[0]) linhaCentrada(TXT_BODY, aviso, 236, 108, 108, y, 1.0f);
+   else if (st != SES_EMAIL && falha[0]) {
+@@ -351,6 +429,26 @@ static void desenharEmail(float y, Uint32 agora) {
+   }
+ }
+ 
++static void ptMenu(int i, int b) { (void)i; (void)b; if (!lsrv_aberto()) menuFocado = 1; }
++
++// What goes over the screen: the server menu and its dialogs, then the keyboard (which the menu's
++// URL field opens too).
++static void desenharCamadas(Uint32 agora) {
++  lsrv_desenhar();
++  teclado_desenhar(agora);
++}
++
++// The QR screen's stack: "Entrar com e-mail e senha" (only when the server has e-mail sign-in),
++// then "Usar sem conta" right under it.
++static void botoesQr(float y, float alpha) {
++  if (temEmail()) {
++    pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Entrar com e-mail e senha",
++           animFocoQr[qrEmail()], alpha, ptFocoQr, qrEmail());
++    y += LG_PILL_H + 24.0f;
++  }
++  pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Usar sem conta", animFocoQr[qrLocal()], alpha, ptFocoQr, qrLocal());
++}
++
+ void login_desenhar(Uint32 agora) {
+   SesEstado st = sessao_estado();
+   float y;
+@@ -363,14 +461,16 @@ void login_desenhar(Uint32 agora) {
+   ponteiro_camada();
+   ponteiro_alvo(0, 0, NV_TELA_W, NV_TELA_H, NULL, NULL, 0, 0);
+ 
+-  logoapp_marca((GfxRect){ NV_MARGEM_X, NV_MARGEM_Y, 72.0f, 72.0f }, 1.0f);
++  // The server menu at the top left, as NuvioTV; the logo moves to its right.
++  lsrv_botao_desenhar(NV_MARGEM_X, NV_MARGEM_Y + (72.0f - LSRV_BOTAO_TAM) * 0.5f, animMenu, ptMenu, 0);
++  logoapp_marca((GfxRect){ NV_MARGEM_X + LSRV_BOTAO_TAM + 20.0f, NV_MARGEM_Y, 72.0f, 72.0f }, 1.0f);
+ 
+   y = 118.0f;
+   y += tituloLogin(y);
+ 
+   if (modo == LG_EMAIL && nuvem_pronta()) {
+     desenharEmail(y, agora);
+-    teclado_desenhar(agora);
++    desenharCamadas(agora);
+     return;
+   }
+ 
+@@ -380,16 +480,17 @@ void login_desenhar(Uint32 agora) {
+     linhaCentrada(TXT_HEADLINE, "Este pacote foi montado sem servidor.",
+                   236, 108, 108, y, 1.0f);
+     linhaCentrada(TXT_BODY,
+-                  "Quem gerou o .ipk precisa informar a URL e a chave do projeto.",
++                  "Use o app sem conta, ou conecte um servidor próprio pelo menu.",
+                   176, 178, 186, y + 62.0f, 1.0f);
++    botoesQr(y + 160.0f, 1.0f);
++    desenharCamadas(agora);
+     return;
+   }
+ 
+   switch (st) {
+     case SES_PEDINDO:
+       linhaCentrada(TXT_HEADLINE, "Preparando o código…", 210, 212, 220, y, 1.0f);
+-      pilula(NV_TELA_W * 0.5f, y + 110.0f, LG_EMAIL_PILL_W, "Entrar com e-mail e senha",
+-             animFocoQr[0], 1.0f, ptFocoQr, 0);
++      botoesQr(y + 110.0f, 1.0f);
+       break;
+ 
+     case SES_AGUARDANDO: {
+@@ -424,8 +525,7 @@ void login_desenhar(Uint32 agora) {
+         linhaCentrada(TXT_CAPTION, "Aguardando a autorização…",
+                       150, 152, 160, y, 0.45f + 0.40f * a); }
+       y += 64.0f;
+-      pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Entrar com e-mail e senha",
+-             animFocoQr[0], 1.0f, ptFocoQr, 0);
++      botoesQr(y, 1.0f);
+       break;
+     }
+ 
+@@ -446,11 +546,12 @@ void login_desenhar(Uint32 agora) {
+       y += 96.0f;
+       pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Tentar de novo",
+              animFocoQr[0], animBotao, ptFocoQr, 0);
+-      pilula(NV_TELA_W * 0.5f, y + LG_PILL_H + 24.0f, LG_EMAIL_PILL_W, "Entrar com e-mail e senha",
+-             animFocoQr[1], animBotao, ptFocoQr, 1);
++      botoesQr(y + LG_PILL_H + 24.0f, animBotao);
+       break;
+     }
+   }
++  desenharCamadas(agora);
+ }
+ 
+-int login_concluido(void) { return sessao_logada(); }
++int login_concluido(void) { return sessao_dentro(); }
++int login_local(void) { return sessao_local(); }
+diff --git a/src/login.h b/src/login.h
+index a978c85..2cd16f4 100644
+--- a/src/login.h
++++ b/src/login.h
+@@ -23,6 +23,8 @@ void login_atualizar(float dt, Uint32 agora);
+ void login_desenhar(Uint32 agora);
+ 
+ // 1 when the screen has finished its work (there is a session) and the app should move on.
+-int  login_concluido(void);
++int  login_concluido(void);   // signed in, or local-only mode chosen (sessao_dentro)
++// The person chose "Usar sem conta" (sessao.h local-only mode): open the home, no account cycle.
++int  login_local(void);
+ 
+ #endif
+diff --git a/src/loginservidor.c b/src/loginservidor.c
+new file mode 100644
+index 0000000..6fdec0f
+--- /dev/null
++++ b/src/loginservidor.c
+@@ -0,0 +1,415 @@
++#include "loginservidor.h"
++#include "servidor.h"
++#include "sessao.h"
++#include "nuvem.h"
++#include "teclado.h"
++#include "gfx.h"
++#include "text.h"
++#include "anim.h"
++#include "layout.h"
++#include "ponteiro.h"
++#include "ajustes.h"
++#include "idioma.h"
++#include <stdio.h>
++#include <string.h>
++#include <ctype.h>
++
++// What is up: nothing, the menu under the button, or one of the three dialogs.
++enum { TELA_NADA = 0, TELA_MENU, TELA_CONECTAR, TELA_REVISAR, TELA_OFICIAL };
++// Menu items (OFICIAL only while a custom server is active and the build has an official one).
++enum { IT_OFICIAL = 0, IT_CONECTAR, IT_N };
++// Dialog focus: the URL field (CONECTAR only) and the two buttons, Cancelar left, the action right.
++enum { F_CAMPO = 0, F_CANCELAR, F_ACAO, F_N };
++
++#define MENU_W        480.0f
++#define MENU_ITEM_H    68.0f
++#define DLG_W         860.0f
++#define DLG_W_REVISAR 1000.0f
++#define DLG_PAD        44.0f
++#define BOTAO_H        76.0f
++#define CAMPO_H        88.0f
++
++// What a URL uses (the system keyboard on Android, the grid on TV).
++static const char *ALFA_URL = "abcdefghijklmnopqrstuvwxyz0123456789.:/-_~%+";
++
++static int  tela, foco, focoMenu, campo;
++static int  buscando;          // discovery in flight (servidor.c thread)
++static int  pendente;          // 1 = custom server chosen, 2 = back to official; waits for the login thread
++static char url[TECLADO_LONGO + 1];
++static char erro[SRV_ERRO_MAX];
++static char achadoHub[SRV_URL_MAX];
++static ServidorDesc achado;    // the discovery result shown on the review dialog
++static float animAbre, animFoco[F_N], animMenu[IT_N];
++
++static int temOficial(void) { return servidor_proprio() && nuvem_padrao_pronto(); }
++static int primeiroItem(void) { return temOficial() ? IT_OFICIAL : IT_CONECTAR; }
++static int urlVazia(void) {
++  const char *p = url;
++  while (*p && isspace((unsigned char)*p)) p++;
++  return !*p;
++}
++static int podeVerificar(void) { return !urlVazia() && !buscando; }
++
++static void esquecerAchado(void) {
++  memset(&achado, 0, sizeof achado);
++  achadoHub[0] = 0;
++}
++
++static void fechar(void) {
++  if (pendente) return;                 // switching: the dialog stays until it finishes (NuvioTV)
++  tela = TELA_NADA;
++  if (buscando) { servidor_descoberta_cancelar(); buscando = 0; }
++  // (The URL keyboard cannot be open here: while it is, login.c hands every key to it.)
++  esquecerAchado();
++  erro[0] = 0;
++}
++
++void lsrv_iniciar(void) {
++  tela = TELA_NADA; campo = 0; animAbre = 0.0f;
++  memset(animFoco, 0, sizeof animFoco);
++  memset(animMenu, 0, sizeof animMenu);
++  // A discovery or a pending switch from a previous visit is not resumed: the person is not
++  // looking at it any more.
++  if (buscando) { servidor_descoberta_cancelar(); buscando = 0; }
++  pendente = 0;
++  esquecerAchado();
++  erro[0] = 0;
++}
++
++void lsrv_abrir(void) {
++  tela = TELA_MENU;
++  focoMenu = primeiroItem();
++}
++int lsrv_aberto(void) { return tela != TELA_NADA; }
++int lsrv_campo_aberto(void) { return campo; }
++
++static void abrirConectar(void) {
++  tela = TELA_CONECTAR;
++  foco = F_CAMPO;
++  erro[0] = 0;
++  esquecerAchado();
++  // Always empty: no server is suggested, whoever connects one types it.
++  url[0] = 0;
++}
++
++static void abrirCampo(void) {
++  campo = 1;
++  teclado_abrir_com("Conectar a um servidor próprio",
++                    "Digite o endereço do backend informado pelo administrador do seu servidor.",
++                    TECLADO_LONGO, ALFA_URL, url[0] ? url : NULL);
++  teclado_tipo(TECLADO_TIPO_URL);
++}
++
++void lsrv_teclado(int r) {
++  campo = 0;
++  if (r == TECLADO_PRONTO) {
++    snprintf(url, sizeof url, "%s", teclado_texto());
++    erro[0] = 0;
++    // The next thing to do is to check it.
++    foco = podeVerificar() ? F_ACAO : F_CAMPO;
++  }
++  teclado_esquecer();
++}
++
++static void verificar(void) {
++  char e[SRV_ERRO_MAX] = "";
++  if (!podeVerificar()) return;
++  erro[0] = 0;
++  if (servidor_descobrir(url, e, sizeof e)) buscando = 1;
++  else snprintf(erro, sizeof erro, "%s", e);
++}
++
++static void acionar(void) {
++  if (tela == TELA_MENU) {
++    if (focoMenu == IT_OFICIAL) { tela = TELA_OFICIAL; foco = F_CANCELAR; erro[0] = 0; }
++    else abrirConectar();
++    return;
++  }
++  if (foco == F_CANCELAR) { fechar(); return; }
++  if (tela == TELA_CONECTAR) {
++    if (foco == F_CAMPO) { if (!buscando) abrirCampo(); }
++    else verificar();
++  } else if (tela == TELA_REVISAR) {
++    erro[0] = 0;
++    pendente = 1;
++  } else if (tela == TELA_OFICIAL) {
++    erro[0] = 0;
++    pendente = 2;
++  }
++}
++
++int lsrv_evento(const SDL_Event *e) {
++  SDL_Keycode k;
++  int ok, voltar;
++  if (!tela) return 0;
++  if (e->type != SDL_KEYDOWN) return 1;
++  k = e->key.keysym.sym;
++  ok = (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) && !e->key.repeat;
++  voltar = k == SDLK_AC_BACK || k == SDLK_ESCAPE || e->key.keysym.scancode == NV_SCANCODE_BACK;
++  if (voltar) { fechar(); return 1; }
++  if (pendente) return 1;                            // switching: nothing else to do
++  if (tela == TELA_MENU) {
++    if (k == SDLK_UP && focoMenu > primeiroItem()) focoMenu--;
++    else if (k == SDLK_DOWN && focoMenu + 1 < IT_N) focoMenu++;
++    else if (ok) acionar();
++    return 1;
++  }
++  if (tela == TELA_CONECTAR && foco == F_CAMPO) {
++    if (k == SDLK_DOWN) foco = podeVerificar() ? F_ACAO : F_CANCELAR;
++    else if (ok) acionar();
++    return 1;
++  }
++  if (k == SDLK_UP && tela == TELA_CONECTAR) foco = F_CAMPO;
++  else if (k == SDLK_LEFT) foco = F_CANCELAR;
++  else if (k == SDLK_RIGHT && (tela != TELA_CONECTAR || podeVerificar())) foco = F_ACAO;
++  else if (ok) acionar();
++  return 1;
++}
++
++static void ptMenu(int i, int b) { (void)b; if (tela == TELA_MENU) focoMenu = i; }
++static void ptDialogo(int i, int b) {
++  (void)b;
++  if (pendente || tela < TELA_CONECTAR) return;
++  if (i == F_CAMPO && tela != TELA_CONECTAR) return;
++  if (i == F_ACAO && tela == TELA_CONECTAR && !podeVerificar()) return;
++  foco = i;
++}
++
++int lsrv_atualizar(float dt) {
++  int i;
++  animAbre = anim_mola(animAbre, tela >= TELA_CONECTAR ? 1.0f : 0.0f, dt, NV_MOLA_FOCO);
++  for (i = 0; i < F_N; i++)
++    animFoco[i] = anim_mola(animFoco[i], tela >= TELA_CONECTAR && foco == i && !teclado_aberto() ? 1.0f : 0.0f,
++                            dt, NV_MOLA_FOCO);
++  for (i = 0; i < IT_N; i++)
++    animMenu[i] = anim_mola(animMenu[i], tela == TELA_MENU && focoMenu == i ? 1.0f : 0.0f, dt, NV_MOLA_FOCO);
++
++  if (buscando && servidor_descoberta_estado() != SRV_DESC_BUSCANDO) {
++    char e[SRV_ERRO_MAX] = "";
++    buscando = 0;
++    if (servidor_descoberta_pegar(achadoHub, sizeof achadoHub, &achado, e, sizeof e)) {
++      tela = TELA_REVISAR;
++      foco = F_CANCELAR;                 // NuvioTV focuses Cancel on the trust dialog
++    } else if (e[0]) {
++      snprintf(erro, sizeof erro, "%s", e);
++    }
++  }
++
++  // The switch happens only with no login request in flight: sessao_cancelar stops the QR poll
++  // from being rescheduled, and a request already out finishes first (sessao_passo clears it).
++  if (pendente) {
++    char e[SRV_ERRO_MAX] = "";
++    int ok;
++    sessao_cancelar();
++    if (sessao_ocupada()) return 0;
++    if (pendente == 2) { servidor_aplicar_nuvem(); ok = 1; }
++    else ok = servidor_aplicar_proprio(achadoHub, &achado, e, sizeof e);
++    pendente = 0;
++    if (!ok) { snprintf(erro, sizeof erro, "%s", e); return 0; }
++    fechar();
++    return 1;
++  }
++  return 0;
++}
++
++// ---------------------------------------------------------------- drawing
++
++void lsrv_botao_desenhar(float x, float y, float k, void (*focar)(int, int), int indice) {
++  float t = LSRV_BOTAO_TAM, cx = x + t * 0.5f, cy = y + t * 0.5f, d = 9.0f, i;
++  float tom = k >= 0.5f ? 0.09f : 0.86f;
++  // Transparent until focused, like NuvioTV's IconButton; the focused one is the app's bright pill.
++  gfx_cor((GfxRect){ x, y, t, t }, NV_RAIO_PILL, 1.0f, 1.0f, 1.0f, anim_mistura(0.0f, 0.92f, k));
++  for (i = -1.0f; i <= 1.0f; i += 1.0f)
++    gfx_cor((GfxRect){ cx - d * 0.5f, cy + i * 13.0f - d * 0.5f, d, d }, NV_RAIO_PILL, tom, tom, tom + 0.01f, 1.0f);
++  if (focar) ponteiro_alvo(x, y, t, t, focar, NULL, indice, 0);
++}
++
++static void pilulaFoco(GfxRect r, const char *rot, float k, int ativo, PonteiroFn focar, int i) {
++  TxtLinha t;
++  int tom = k >= 0.5f ? 24 : 236;
++  float a = ativo ? 1.0f : 0.4f;
++  gfx_cor(r, NV_RAIO_PILL, 1.0f, 1.0f, 1.0f, anim_mistura(0.12f, 0.92f, k) * a);
++  t = txt_linha_corta(TXT_BODY, rot, tom, tom, tom + 2 > 255 ? 255 : tom + 2, 255, r.w - 40.0f);
++  txt_desenhar_alpha(t, r.x + (r.w - t.w) * 0.5f, r.y + (r.h - t.h) * 0.5f, a);
++  if (focar) ponteiro_alvo(r.x, r.y, r.w, r.h, focar, NULL, i, 0);
++}
++
++static void desenharMenu(void) {
++  float x = NV_MARGEM_X, y = NV_MARGEM_Y + LSRV_BOTAO_TAM + 12.0f;
++  int n = IT_N - primeiroItem(), i;
++  float h = 12.0f + (float)n * (MENU_ITEM_H + 6.0f) + 6.0f;
++  GfxRect card = { x, y, MENU_W, h };
++  // Click outside closes it, as a dropdown does.
++  ponteiro_camada();
++  ponteiro_alvo(0, 0, NV_TELA_W, NV_TELA_H, NULL, NULL, 0, 0);
++  gfx_cor_painel(card, NV_RAIO_CARD, 0.09f, 0.10f, 0.13f, 0.98f);
++  gfx_vidro_aro(card, NV_RAIO_CARD, 1.0f, 1.0f, 1.0f, 1.0f, 0.10f);
++  y += 12.0f;
++  for (i = primeiroItem(); i < IT_N; i++) {
++    GfxRect r = { x + 8.0f, y, MENU_W - 16.0f, MENU_ITEM_H };
++    float k = animMenu[i];
++    int tom = k >= 0.5f ? 24 : 236;
++    const char *rot = i == IT_OFICIAL ? "Usar o servidor oficial" :
++                      servidor_proprio() ? "Conectar a outro servidor" : "Conectar a um servidor próprio";
++    TxtLinha t;
++    gfx_cor(r, NV_RAIO_PILL, 1.0f, 1.0f, 1.0f, anim_mistura(0.0f, 0.92f, k));
++    t = txt_linha_corta(TXT_BODY, rot, tom, tom, tom, 255, r.w - 40.0f);
++    txt_desenhar_alpha(t, r.x + 20.0f, r.y + (r.h - t.h) * 0.5f, 1.0f);
++    ponteiro_alvo(r.x, r.y, r.w, r.h, ptMenu, NULL, i, 0);
++    y += MENU_ITEM_H + 6.0f;
++  }
++}
++
++// Red box with the last error, as ServerMessage.
++static float caixaErro(float x, float y, float w, int medir) {
++  float h;
++  if (!erro[0]) return 0.0f;
++  h = txt_bloco_corta(TXT_CAPTION, erro, 255, 138, 128, x + 20.0f, y + 12.0f, w - 40.0f, 34.0f, 0.0f, 3) + 24.0f;
++  if (!medir) {
++    gfx_cor((GfxRect){ x, y, w, h }, NV_RAIO_CARD, 0.78f, 0.16f, 0.16f, 0.20f);
++    txt_bloco_corta(TXT_CAPTION, erro, 255, 138, 128, x + 20.0f, y + 12.0f, w - 40.0f, 34.0f, 1.0f, 3);
++  }
++  return h + 20.0f;
++}
++
++// "Backend encontrado" / "Configuração do cliente": dot, label and value.
++static float linhaDetalhe(float x, float y, float w, float cr, float cg, float cb,
++                          const char *rotulo, const char *valor, int traduzir, int medir) {
++  TxtLinha l, v;
++  if (medir) return 84.0f;
++  gfx_cor((GfxRect){ x, y + 14.0f, 20.0f, 20.0f }, NV_RAIO_PILL, cr, cg, cb, 1.0f);
++  l = txt_linha_corta(TXT_CAPTION, rotulo, 150, 152, 162, 255, w - 48.0f);
++  txt_desenhar_alpha(l, x + 40.0f, y, 1.0f);
++  // The backend URL is the server's, not a sentence: it must not go through the translation.
++  v = traduzir ? txt_linha_corta(TXT_BODY, valor, 240, 242, 248, 255, w - 48.0f)
++               : txt_linha_corta_familia(TXT_BODY, valor, 240, 242, 248, 255, w - 48.0f, txt_fonte_interface());
++  txt_desenhar_alpha(v, x + 40.0f, y + l.h + 6.0f, 1.0f);
++  return 84.0f;
++}
++
++// The orange trust warning (ServerWarning): which risk, then what the operator can see.
++static float avisoConfianca(float x, float y, float w, int medir) {
++  const char *qual;
++  float h = 20.0f, a = medir ? 0.0f : 1.0f, yy;
++  int seguro = servidor_url_segura(achado.backend), publico = servidor_host_publico(achado.backend);
++  if (!seguro && publico)
++    qual = "Este servidor usa um endereço público e HTTP sem criptografia. Credenciais e dados sincronizados podem ser expostos no caminho.";
++  else if (!seguro)
++    qual = "Este servidor está numa rede privada, mas o tráfego HTTP não é criptografado. Outros aparelhos da rede podem conseguir lê-lo.";
++  else if (publico)
++    qual = "Este servidor usa um endereço público. O app não consegue verificar quem é o dono ou quem o opera.";
++  else
++    qual = "Este parece ser um servidor de rede privada, mas o app ainda não consegue verificar quem o controla.";
++  yy = y + 20.0f;
++  { TxtLinha t = txt_linha_corta(TXT_HEADLINE, "Conecte-se apenas a um servidor de confiança", 255, 204, 128, 255, w - 40.0f);
++    if (!medir) txt_desenhar_alpha(t, x + 20.0f, yy, 1.0f);
++    yy += t.h + 10.0f; }
++  if (!medir) {
++    // Measure first: the box goes under the text.
++    float hTot = avisoConfianca(x, y, w, 1);
++    gfx_cor((GfxRect){ x, y, w, hTot - 20.0f }, NV_RAIO_CARD, 1.0f, 0.60f, 0.0f, 0.12f);
++    gfx_vidro_aro((GfxRect){ x, y, w, hTot - 20.0f }, NV_RAIO_CARD, 1.0f, 1.0f, 0.72f, 0.30f, 0.40f);
++    { TxtLinha t = txt_linha_corta(TXT_HEADLINE, "Conecte-se apenas a um servidor de confiança", 255, 204, 128, 255, w - 40.0f);
++      txt_desenhar_alpha(t, x + 20.0f, y + 20.0f, 1.0f); }
++  }
++  yy += txt_bloco_corta(TXT_CAPTION, qual, 190, 192, 200, x + 20.0f, yy, w - 40.0f, 34.0f, a, 4) + 8.0f;
++  yy += txt_bloco_corta(TXT_CAPTION, "Quem opera o servidor pode receber as credenciais da sua conta e acessar os dados que você sincroniza por ele.",
++                        190, 192, 200, x + 20.0f, yy, w - 40.0f, 34.0f, a, 4);
++  h = yy - y + 20.0f;
++  return h + 20.0f;
++}
++
++// The URL field of the CONECTAR dialog (InputField): the value, or the placeholder in grey.
++static float campoUrl(float x, float y, float w, int medir) {
++  GfxRect r = { x, y, w, CAMPO_H };
++  float k = animFoco[F_CAMPO], ar, ag, ab;
++  TxtLinha t;
++  if (medir) return CAMPO_H + 24.0f;
++  ajustes_acento(&ar, &ag, &ab);
++  gfx_cor(r, NV_RAIO_CARD, 1.0f, 1.0f, 1.0f, anim_mistura(0.07f, 0.13f, k));
++  if (k > 0.01f)
++    gfx_vidro_aro((GfxRect){ r.x - 6, r.y - 6, r.w + 12, r.h + 12 }, NV_RAIO_CARD, 2.5f, ar, ag, ab, 0.95f * k);
++  // The typed URL is the person's: no translation lookup (txt_linha would try one).
++  if (url[0]) t = txt_linha_corta_familia(TXT_HEADLINE, url, 240, 242, 248, 255, w - 48.0f, txt_fonte_interface());
++  else t = txt_linha_corta(TXT_HEADLINE, "https://backend.exemplo.com", 120, 122, 132, 255, w - 48.0f);
++  txt_desenhar_alpha(t, x + 24.0f, y + (CAMPO_H - t.h) * 0.5f, 1.0f);
++  ponteiro_alvo(r.x, r.y, r.w, r.h, ptDialogo, NULL, F_CAMPO, 0);
++  return CAMPO_H + 24.0f;
++}
++
++// The dialog body (everything between the subtitle and the buttons). Measures with medir = 1.
++static float corpo(float x, float y, float w, int medir) {
++  float y0 = y;
++  if (tela == TELA_CONECTAR) {
++    y += campoUrl(x, y, w, medir);
++  } else if (tela == TELA_REVISAR) {
++    y += linhaDetalhe(x, y, w, 0.49f, 1.0f, 0.61f, "Backend encontrado", achado.backend, 0, medir);
++    { float ar, ag, ab; ajustes_acento(&ar, &ag, &ab);
++      y += linhaDetalhe(x, y, w, ar, ag, ab, "Configuração do cliente",
++                        "Chave pública encontrada automaticamente", 1, medir); }
++    y += 8.0f;
++    y += avisoConfianca(x, y, w, medir);
++  }
++  y += caixaErro(x, y, w, medir);
++  return y - y0;
++}
++
++static void textosDialogo(const char **titulo, const char **sub, const char **acao) {
++  switch (tela) {
++    case TELA_CONECTAR:
++      *titulo = "Conectar a um servidor próprio";
++      *sub = "Digite o endereço do backend informado pelo administrador do seu servidor.";
++      *acao = buscando ? "Verificando…" : "Verificar servidor";
++      break;
++    case TELA_REVISAR:
++      *titulo = "Revisar servidor próprio";
++      *sub = "O documento de descoberta é válido. Conectar vai sair da conta do servidor atual. "
++             "Confirme que este é um servidor seu ou de sua confiança.";
++      *acao = pendente ? "Trocando…" : "Confio neste servidor";
++      break;
++    default:
++      *titulo = "Usar o servidor oficial?";
++      *sub = "Você vai sair da conta do servidor próprio e o app volta a usar o serviço oficial.";
++      *acao = pendente ? "Trocando…" : "Usar o servidor oficial";
++      break;
++  }
++}
++
++static void desenharDialogo(void) {
++  const char *titulo, *sub, *acao;
++  float w = tela == TELA_REVISAR ? DLG_W_REVISAR : DLG_W, x, y, h, hSub, hCorpo, wi, bw;
++  GfxRect tela_ = { 0, 0, NV_TELA_W, NV_TELA_H };
++  TxtLinha t;
++  if (w > NV_TELA_W - 2.0f * NV_MARGEM_X) w = NV_TELA_W - 2.0f * NV_MARGEM_X;
++  wi = w - 2.0f * DLG_PAD;
++  textosDialogo(&titulo, &sub, &acao);
++  t = txt_linha_corta(TXT_TITULO3, titulo, 255, 255, 255, 255, wi);
++  hSub = txt_bloco_corta(TXT_BODY, sub, 176, 178, 186, 0, 0, wi, 40.0f, 0.0f, 5);
++  hCorpo = corpo(0, 0, wi, 1);
++  h = DLG_PAD + t.h + 16.0f + hSub + 32.0f + hCorpo + BOTAO_H + DLG_PAD;
++  x = (NV_TELA_W - w) * 0.5f;
++  y = (NV_TELA_H - h) * 0.5f;
++  if (y < 24.0f) y = 24.0f;
++  // The dialog is the layer: nothing of the login behind it receives touch.
++  ponteiro_camada();
++  ponteiro_alvo(0, 0, NV_TELA_W, NV_TELA_H, NULL, NULL, 0, 0);
++  gfx_cor(tela_, 0.0f, 0.02f, 0.03f, 0.05f, 0.78f * animAbre);
++  gfx_cor_painel((GfxRect){ x, y, w, h }, NV_RAIO_CARD, 0.09f, 0.10f, 0.13f, 0.98f);
++  gfx_vidro_aro((GfxRect){ x, y, w, h }, NV_RAIO_CARD, 1.0f, 1.0f, 1.0f, 1.0f, 0.10f);
++  x += DLG_PAD;
++  y += DLG_PAD;
++  txt_desenhar_alpha(t, x, y, 1.0f);
++  y += t.h + 16.0f;
++  y += txt_bloco_corta(TXT_BODY, sub, 176, 178, 186, x, y, wi, 40.0f, 1.0f, 5) + 32.0f;
++  y += corpo(x, y, wi, 0);
++  bw = (wi - 24.0f) * 0.5f;
++  pilulaFoco((GfxRect){ x, y, bw, BOTAO_H }, "Cancelar", animFoco[F_CANCELAR], !pendente,
++             ptDialogo, F_CANCELAR);
++  pilulaFoco((GfxRect){ x + bw + 24.0f, y, bw, BOTAO_H }, acao, animFoco[F_ACAO],
++             tela == TELA_CONECTAR ? podeVerificar() : !pendente, ptDialogo, F_ACAO);
++}
++
++void lsrv_desenhar(void) {
++  if (tela == TELA_MENU) desenharMenu();
++  else if (tela >= TELA_CONECTAR) desenharDialogo();
++}
+diff --git a/src/loginservidor.h b/src/loginservidor.h
+new file mode 100644
+index 0000000..d74ea52
+--- /dev/null
++++ b/src/loginservidor.h
+@@ -0,0 +1,39 @@
++// The server menu of the login screen, as in the official NuvioTV client
++// (ui/screens/account/ServerConnectionDialogs.kt):
++//
++//   - a "⋮" button at the top left of the login (login.c draws the screen and owns its focus;
++//     this module draws the button and everything it opens);
++//   - its menu: "Usar o servidor oficial" (only while a custom server is active and the build has
++//     an official one) and "Conectar a um servidor próprio" / "Conectar a outro servidor";
++//   - "Conectar": the Backend URL field + Cancelar / Verificar servidor (/.well-known/nuvio
++//     discovery on servidor.c's thread), then the review dialog with the trust warning
++//     (public / private host, http / https) + Cancelar / Confio neste servidor;
++//   - "Usar o servidor oficial?": Cancelar / Usar o servidor oficial.
++//
++// Switching wipes the account (servidor.h) and login.c restarts its flow on the new server.
++#ifndef NV_LOGINSERVIDOR_H
++#define NV_LOGINSERVIDOR_H
++#include <SDL2/SDL.h>
++
++#define LSRV_BOTAO_TAM 64.0f
++
++void lsrv_iniciar(void);
++// The "⋮" button. `k` = focus animation (0..1); `focar`/`indice` = login.c's touch callback.
++void lsrv_botao_desenhar(float x, float y, float k, void (*focar)(int, int), int indice);
++// Opens the menu under the button (OK on the button).
++void lsrv_abrir(void);
++// 1 while the menu or one of its dialogs is up: login.c then hands it the input.
++int  lsrv_aberto(void);
++
++// Events while open (login.c calls it before its own handling). 1 = consumed.
++int  lsrv_evento(const SDL_Event *e);
++// 1 while this module's keyboard field is open: login.c then hands it the result.
++int  lsrv_campo_aberto(void);
++void lsrv_teclado(int resultado);   // TECLADO_PRONTO / TECLADO_CANCELOU
++// Once per frame. 1 on the frame the active server CHANGED (the account was already wiped):
++// login.c then restarts its flow on the new server.
++int  lsrv_atualizar(float dt);
++// The menu and the dialogs, over the login (after it, before the keyboard).
++void lsrv_desenhar(void);
++
++#endif
+diff --git a/src/main.c b/src/main.c
+index d911e7b..97c38ba 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -77,9 +77,11 @@
+ #include <stdatomic.h>
+ #include <time.h>
+ #include "nuvem.h"
++#include "servidor.h"
+ #ifdef NV_ANDROID
+ #include <sys/system_properties.h>
+ #endif
++#include "addonslocal.h"
+ #include "sessao.h"
+ #include "perfis.h"
+ #include "sync.h"
+@@ -1706,6 +1708,10 @@ int main(int argc, char **argv) {
+   // ja rodou la em cima, antes da janela — ver a nota do 4K.)
+   NV_ETAPA("conta");
+   nuvem_configurar(dirArte);
++  // Self-hosted server (servidor.h): the saved one goes active BEFORE the session is read, so
++  // the session restored next is the one that belongs to it. A switch wipes the whole account.
++  servidor_ao_trocar(ajustes_esquecer_conta);
++  servidor_carregar();
+   sessao_iniciar();
+   perfis_carregar_ativo();
+   // Vinculos feitos NESTA TV. Vem antes de trakt_carregar (que le o arquivo do
+@@ -1751,6 +1757,8 @@ int main(int argc, char **argv) {
+   // lista de exemplo — nunca fica sem nada para mostrar. addons.c olha a pasta
+   // gravavel primeiro: a lista da CONTA e guardada la e sobrevive a recarga.
+   addons_carregar(dirArte);
++  // Local-only mode (sessao.h): the addons added on this TV go over the package list.
++  if (sessao_local() && !sessao_logada()) addonslocal_carregar();
+   wsenvio_iniciar();   // retoma o diario mesmo sem nova reproducao
+   // Plugins Nuvio (F09, desligados por padrao): estado da conta+perfil e a
+   // ligacao como mais uma origem da busca de fontes.
+diff --git a/src/nuvem.c b/src/nuvem.c
+index 8d678f5..5d9860f 100644
+--- a/src/nuvem.c
++++ b/src/nuvem.c
+@@ -4,6 +4,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#include <pthread.h>
+ 
+ #ifndef NV_SUPABASE_URL
+ #define NV_SUPABASE_URL ""
+@@ -30,6 +31,23 @@
+ static char url[300]      = NV_SUPABASE_URL;
+ static char anon[1200]    = NV_SUPABASE_ANON_KEY;
+ static char baseLogin[300] = NV_TV_LOGIN_BASE;
++// SELF-HOSTED SERVER (servidor.c). The build values (and art/nuvem.txt) are the
++// "Nuvio Cloud" defaults and stay here untouched; nuvem_definir swaps the ACTIVE
++// endpoint at runtime. The swap only happens while signed out, but the network
++// threads (sync backoff, a login thread finishing) may still be formatting a URL:
++// endTrava guards the three active buffers, and every request copies them first.
++static char padUrl[300], padAnon[1200], padBase[300];
++
++// THE OFFICIAL NUVIO SERVER, built in: a build that brings no -DNV_SUPABASE_URL/ANON_KEY (no
++// local.properties) still opens on the official sign-in instead of "built without a server". The key
++// is the PUBLIC publishable client key every official app ships; it is sent as `apikey` only, with
++// Bearer reserved for a user token (as NuvioTV's AuthManager). A build that brings its own values wins.
++// NV_SEM_OFICIAL turns the fallback off: tests that must run with no server at all.
++#define NV_OFICIAL_URL      "https://api.nuvio.tv"
++#define NV_OFICIAL_CHAVE    "sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
++#define NV_OFICIAL_TV_LOGIN "https://nuvio.tv/tv-login"
++static int  modoProprio;
++static pthread_mutex_t endTrava = PTHREAD_MUTEX_INITIALIZER;
+ static char traktCliente[128] = NV_TRAKT_CLIENT_ID;
+ static char traktSegredo[128] = NV_TRAKT_CLIENT_SECRET;
+ static char simklCliente[200] = NV_SIMKL_CLIENT_ID;
+@@ -62,12 +80,25 @@ int nuvem_configurar(const char *dirArte) {
+       printf("[nuvem] configuracao de art/nuvem.txt\n");
+     }
+   }
++#ifndef NV_SEM_OFICIAL
++  // Address and key go together: an official key never goes to another project's URL.
++  if (!url[0] && !anon[0]) {
++    snprintf(url, sizeof url, "%s", NV_OFICIAL_URL);
++    snprintf(anon, sizeof anon, "%s", NV_OFICIAL_CHAVE);
++    if (!baseLogin[0]) snprintf(baseLogin, sizeof baseLogin, "%s", NV_OFICIAL_TV_LOGIN);
++    printf("[nuvem] servidor oficial embutido\n");
++  }
++#endif
+   // Barra no fim quebraria toda concatenacao com o caminho da RPC: o web
+   // normaliza a base do mesmo jeito.
+   { char *fim = url + strlen(url);
+     while (fim > url && fim[-1] == '/') *--fim = 0; }
+   { char *fim = baseLogin + strlen(baseLogin);
+     while (fim > baseLogin && fim[-1] == '/') *--fim = 0; }
++  snprintf(padUrl, sizeof padUrl, "%s", url);
++  snprintf(padAnon, sizeof padAnon, "%s", anon);
++  snprintf(padBase, sizeof padBase, "%s", baseLogin);
++  modoProprio = 0;
+ 
+   if (!url[0] || !anon[0]) {
+     // Dizer isto alto importa: sem configuracao o app nao "fica sem sync", ele
+@@ -80,6 +111,54 @@ int nuvem_configurar(const char *dirArte) {
+   return 1;
+ }
+ 
++void nuvem_definir(const char *u, const char *chave, const char *base) {
++  pthread_mutex_lock(&endTrava);
++  if (u) {
++    snprintf(url, sizeof url, "%s", u);
++    snprintf(anon, sizeof anon, "%s", chave ? chave : "");
++    snprintf(baseLogin, sizeof baseLogin, "%s", base ? base : "");
++    modoProprio = 1;
++  } else {
++    snprintf(url, sizeof url, "%s", padUrl);
++    snprintf(anon, sizeof anon, "%s", padAnon);
++    snprintf(baseLogin, sizeof baseLogin, "%s", padBase);
++    modoProprio = 0;
++  }
++  { char *fim = url + strlen(url);
++    while (fim > url && fim[-1] == '/') *--fim = 0; }
++  { char *fim = baseLogin + strlen(baseLogin);
++    while (fim > baseLogin && fim[-1] == '/') *--fim = 0; }
++  pthread_mutex_unlock(&endTrava);
++  // The backoff belongs to the server that failed, not to the new one.
++  nuvem_ok();
++  printf("[nuvem] servidor ativo: %s\n", modoProprio ? "proprio" : "padrao");
++}
++int         nuvem_modo_proprio(void) { return modoProprio; }
++int         nuvem_padrao_pronto(void) { return padUrl[0] && padAnon[0]; }
++const char *nuvem_padrao_url(void) { return padUrl; }
++const char *nuvem_padrao_anon(void) { return padAnon; }
++
++// Copies the active endpoint under the lock (see endTrava).
++static void endCopiar(char *u, size_t nu, char *a, size_t na) {
++  pthread_mutex_lock(&endTrava);
++  snprintf(u, nu, "%s", url);
++  snprintf(a, na, "%s", anon);
++  pthread_mutex_unlock(&endTrava);
++}
++
++// Supabase's new publishable keys (sb_publishable_...) are NOT JWTs: the gateway reads
++// them from `apikey` alone, and sending one as a Bearer is refused as an invalid JWT.
++// The legacy anon key IS a JWT and keeps going in both headers, as before.
++int nuvem_chave_publicavel(const char *chave) {
++  return chave && !strncmp(chave, "sb_publishable_", 15);
++}
++// "Authorization: Bearer ..." for this request, or "" when none should go out.
++static void cabAutorizacao(char *dst, size_t n, const char *bearer, const char *chave) {
++  if (bearer && *bearer) snprintf(dst, n, "Authorization: Bearer %s", bearer);
++  else if (!nuvem_chave_publicavel(chave)) snprintf(dst, n, "Authorization: Bearer %s", chave);
++  else dst[0] = 0;
++}
++
+ const char *nuvem_ultimo_erro(void) { return rede_ultimo_erro(); }
+ int         nuvem_pronta(void)     { return url[0] && anon[0]; }
+ const char *nuvem_url(void)        { return url; }
+@@ -93,18 +172,18 @@ const char *nuvem_simkl_app(void) { return simklApp; }
+ char *nuvem_post(const char *caminho, const char *corpoJson,
+                  const char *bearer, int *status) {
+   char completo[900];
+-  char cabApi[1300], cabAut[1300];
++  char cabApi[1300], cabAut[3100], u[300], a[1200];
+   const char *cab[3];
+   if (status) *status = 0;
+   if (!nuvem_pronta() || !caminho) return NULL;
++  endCopiar(u, sizeof u, a, sizeof a);
+ 
+-  snprintf(completo, sizeof completo, "%s%s%s", url,
++  snprintf(completo, sizeof completo, "%s%s%s", u,
+            caminho[0] == '/' ? "" : "/", caminho);
+-  snprintf(cabApi, sizeof cabApi, "apikey: %s", anon);
+-  snprintf(cabAut, sizeof cabAut, "Authorization: Bearer %s",
+-           (bearer && *bearer) ? bearer : anon);
++  snprintf(cabApi, sizeof cabApi, "apikey: %s", a);
++  cabAutorizacao(cabAut, sizeof cabAut, bearer, a);
+   cab[0] = cabApi;
+-  cab[1] = cabAut;
++  cab[1] = cabAut[0] ? cabAut : NULL;
+   cab[2] = NULL;
+   // Content-Type: application/json ja e posto por rede_postar.
+   return rede_postar_st(completo, 25, cab, corpoJson ? corpoJson : "{}", status);
+@@ -143,17 +222,17 @@ void nuvem_url_escapar(const char *valor, char *dst, unsigned tam) {
+ 
+ char *nuvem_tabela(const char *tabela, const char *consulta,
+                    const char *bearer, int *status) {
+-  char completo[1200], cabApi[1300], cabAut[1300];
++  char completo[1200], cabApi[1300], cabAut[3100], u[300], a[1200];
+   const char *cab[3];
+   if (status) *status = 0;
+   if (!nuvem_pronta() || !tabela) return NULL;
+-  snprintf(completo, sizeof completo, "%s/rest/v1/%s%s%s", url, tabela,
++  endCopiar(u, sizeof u, a, sizeof a);
++  snprintf(completo, sizeof completo, "%s/rest/v1/%s%s%s", u, tabela,
+            (consulta && *consulta) ? "?" : "", (consulta && *consulta) ? consulta : "");
+-  snprintf(cabApi, sizeof cabApi, "apikey: %s", anon);
+-  snprintf(cabAut, sizeof cabAut, "Authorization: Bearer %s",
+-           (bearer && *bearer) ? bearer : anon);
++  snprintf(cabApi, sizeof cabApi, "apikey: %s", a);
++  cabAutorizacao(cabAut, sizeof cabAut, bearer, a);
+   cab[0] = cabApi;
+-  cab[1] = cabAut;
++  cab[1] = cabAut[0] ? cabAut : NULL;
+   cab[2] = NULL;
+   return rede_baixar_st(completo, 25, cab, status);
+ }
+@@ -163,7 +242,7 @@ char *nuvem_tabela(const char *tabela, const char *consulta,
+ // addons across devices (#360), so there is no function here that replaces it.
+ char *nuvem_addon_linha(const char *metodo, const char *consulta, const char *body, const char *bearer,
+                         unsigned prazo_ms, int *status) {
+-  char completo[52000], cabApi[1300], cabAut[3100];
++  char completo[52000], cabApi[1300], cabAut[3100], u[300], a[1200];
+   const char *cab[5];
+ #ifndef __EMSCRIPTEN__
+   RedePedido p = {0};
+@@ -173,9 +252,10 @@ char *nuvem_addon_linha(const char *metodo, const char *consulta, const char *bo
+   if (!nuvem_pronta() || !bearer || !*bearer) return NULL;
+   // A PATCH or a DELETE with no filter would reach every row the account can see.
+   if (strcmp(metodo, "POST") && (!consulta || !strstr(consulta, "url=eq."))) return NULL;
+-  snprintf(completo, sizeof completo, "%s/rest/v1/addons%s%s", url,
++  endCopiar(u, sizeof u, a, sizeof a);
++  snprintf(completo, sizeof completo, "%s/rest/v1/addons%s%s", u,
+            consulta && *consulta ? "?" : "", consulta ? consulta : "");
+-  snprintf(cabApi, sizeof cabApi, "apikey: %s", anon);
++  snprintf(cabApi, sizeof cabApi, "apikey: %s", a);
+   snprintf(cabAut, sizeof cabAut, "Authorization: Bearer %s", bearer);
+   cab[0] = cabApi; cab[1] = cabAut; cab[2] = "Content-Type: application/json";
+   cab[3] = "Prefer: return=representation"; cab[4] = NULL;
+diff --git a/src/nuvem.h b/src/nuvem.h
+index 47c121c..709b1d2 100644
+--- a/src/nuvem.h
++++ b/src/nuvem.h
+@@ -18,6 +18,19 @@
+ // Returns 1 when there is a url and a key.
+ int nuvem_configurar(const char *dirArte);
+ 
++// ACTIVE ENDPOINT AT RUNTIME (self-hosted server, servidor.c). `url` NULL goes back to the
++// defaults captured by nuvem_configurar (build values / art/nuvem.txt = "Nuvio Cloud").
++// Only call it while signed out: the caller wipes the previous account first (servidor.c),
++// so no token from one server is ever sent to another.
++void        nuvem_definir(const char *url, const char *chave, const char *baseLogin);
++int         nuvem_modo_proprio(void);    // 1 when a self-hosted server is active
++int         nuvem_padrao_pronto(void);   // 1 when the build has its own (cloud) server
++const char *nuvem_padrao_url(void);
++const char *nuvem_padrao_anon(void);
++// 1 for a Supabase publishable key (sb_publishable_...), which is not a JWT and so never goes
++// as a Bearer: without a user token such requests carry only `apikey`.
++int         nuvem_chave_publicavel(const char *chave);
++
+ int         nuvem_pronta(void);
+ const char *nuvem_url(void);
+ const char *nuvem_anon(void);
+diff --git a/src/rede.c b/src/rede.c
+index ad6f918..ec5122f 100644
+--- a/src/rede.c
++++ b/src/rede.c
+@@ -507,9 +507,16 @@ void rede_avisar_host(void (*f)(const char *url, int codigo, int http, unsigned
+ //     rede_url_final for rede_url_final_vidaa precisely so this distinction is not
+ //     needed here: that function NEVER tries the proxy (see below) and returns
+ //     "unknown" instead of "dead" when the block happens.
++// The ACTIVE account server, not the build one: a self-hosted server (servidor.c) is
++// chosen at runtime. Weak so the rede.c test builds without nuvem.c keep linking.
++extern const char *nuvem_url(void) __attribute__((weak));
+ static int vidaaNuncaProxiar(const char *url) {
+   if (NV_REC_URL[0] && !strncmp(url, NV_REC_URL, strlen(NV_REC_URL))) return 1;
+   if (!strncmp(url, NV_VIDAA_PROXY_URL, strlen(NV_VIDAA_PROXY_URL))) return 1;
++  if (nuvem_url) {
++    const char *conta = nuvem_url();
++    if (conta && conta[0] && !strncmp(url, conta, strlen(conta))) return 1;
++  }
+ #ifdef NV_SUPABASE_URL
+   if (NV_SUPABASE_URL[0] && !strncmp(url, NV_SUPABASE_URL, strlen(NV_SUPABASE_URL))) return 1;
+ #endif
+diff --git a/src/servidor.c b/src/servidor.c
+new file mode 100644
+index 0000000..6c6da22
+--- /dev/null
++++ b/src/servidor.c
+@@ -0,0 +1,567 @@
++#include "servidor.h"
++#include "nuvem.h"
++#include "sessao.h"
++#include "dados.h"
++#include "rede.h"
++#include "js.h"
++#include "jsw.h"
++#include "idioma.h"
++#include <ctype.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#define ARQ_SERVIDOR "servidor.json"
++#define WELL_KNOWN   "/.well-known/nuvio"
++#define PRAZO_S      10
++
++// Messages (Portuguese i18n keys). The same set, and the same wording, as NuvioTV's
++// custom_server_error_* strings.
++#define E_URL       "Digite um endereço de backend HTTP ou HTTPS válido."
++#define E_OF_ATIVO  "%s é o servidor oficial e já está selecionado."
++#define E_OF_VOLTAR "%s é o servidor oficial. Feche esta janela e escolha Usar o servidor oficial para voltar."
++#define E_CONEXAO   "Não foi possível acessar o endereço de descoberta. Confira o endereço e se o servidor está no ar."
++#define E_HTTP      "O endereço de descoberta respondeu HTTP %d."
++#define E_GRANDE    "O documento de descoberta é maior que o permitido."
++#define E_DOC       "O servidor devolveu um documento de descoberta inválido."
++#define E_VERSAO    "Esta versão do documento de descoberta não é suportada."
++#define E_SERVICO   "O documento de descoberta não é deste app."
++#define E_NAOPROP   "O documento de descoberta não identifica um servidor próprio."
++#define E_CONFIG    "O documento de descoberta não tem um endereço de backend ou chave pública válidos."
++#define E_AUTH      "O servidor não anuncia nenhum modo de entrar suportado."
++
++static void (*esquecerConta)(void);
++
++// ACTIVE custom server (everything empty when official). Written only by the main loop
++// (servidor_aplicar_*, servidor_carregar); the network threads read nuvem.c, not this.
++static int  proprio;
++static char endereco[SRV_URL_MAX];
++static char backend[SRV_URL_MAX];
++static char chave[SRV_CHAVE_MAX];
++static char baseQr[SRV_URL_MAX + 16];
++static int  temQr, temEmail;
++
++static void poeErro(char *erro, size_t n, const char *msg) {
++  if (erro && n) snprintf(erro, n, "%s", i18n(msg));
++}
++
++// ---------------------------------------------------------------- pure
++
++int servidor_normalizar_url(const char *bruto, char *dst, size_t tam, char *erro, size_t errTam) {
++  char tmp[SRV_URL_MAX + 16];
++  const char *ini, *sep, *host, *fimHost;
++  size_t n, i, k = strlen(WELL_KNOWN);
++  if (!dst || !tam) return 0;
++  dst[0] = 0;
++  if (!bruto) bruto = "";
++  ini = bruto;
++  while (*ini && isspace((unsigned char)*ini)) ini++;
++  n = strlen(ini);
++  while (n && isspace((unsigned char)ini[n - 1])) n--;
++  if (!n) { poeErro(erro, errTam, E_URL); return 0; }
++  for (i = 0; i < n; i++) {
++    unsigned char c = (unsigned char)ini[i];
++    // A space or control character in the middle would split the HTTP request line; '?' and
++    // '#' would swallow the path we append (/.well-known/nuvio, /rest/v1/...).
++    if (c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '?' || c == '#' || c == '<' || c == '>') {
++      poeErro(erro, errTam, E_URL);
++      return 0;
++    }
++  }
++  sep = strstr(ini, "://");
++  if (sep && (size_t)(sep - ini) < n) {
++    size_t lenEsq = (size_t)(sep - ini);
++    int https = lenEsq == 5 && !strncasecmp(ini, "https", 5);
++    int http  = lenEsq == 4 && !strncasecmp(ini, "http", 4);
++    if ((!https && !http) || n >= sizeof tmp) { poeErro(erro, errTam, E_URL); return 0; }
++    // The scheme in lowercase: "HTTPS://" typed on a TV keyboard is still https.
++    snprintf(tmp, sizeof tmp, "%s%.*s", https ? "https" : "http", (int)(n - lenEsq), sep);
++  } else {
++    if (n + 8 >= sizeof tmp) { poeErro(erro, errTam, E_URL); return 0; }
++    snprintf(tmp, sizeof tmp, "https://%.*s", (int)n, ini);
++  }
++  n = strlen(tmp);
++  while (n && tmp[n - 1] == '/') tmp[--n] = 0;
++  // Pasting the discovery address itself is fine: the app appends it again.
++  if (n > k && !strcasecmp(tmp + n - k, WELL_KNOWN)) { n -= k; tmp[n] = 0; }
++  while (n && tmp[n - 1] == '/') tmp[--n] = 0;
++  host = strstr(tmp, "://") + 3;
++  fimHost = strchr(host, '/');
++  if (!fimHost) fimHost = host + strlen(host);
++  // user:password@host would send credentials in the URL (NuvioTV refuses it too).
++  if (memchr(host, '@', (size_t)(fimHost - host))) { poeErro(erro, errTam, E_URL); return 0; }
++  if (!*host || *host == '/' || *host == ':') { poeErro(erro, errTam, E_URL); return 0; }
++  if (n >= tam || n >= SRV_URL_MAX) { poeErro(erro, errTam, E_URL); return 0; }
++  memcpy(dst, tmp, n + 1);
++  return 1;
++}
++
++int servidor_chave_valida(const char *c) {
++  const unsigned char *p;
++  if (!c || !*c || strlen(c) >= SRV_CHAVE_MAX) return 0;
++  for (p = (const unsigned char *)c; *p; p++)
++    if (*p <= 0x20 || *p >= 0x7f || *p == '"' || *p == '\\') return 0;
++  return 1;
++}
++
++// Host (lowercase) and port of an http(s) URL. 0 when it cannot be read.
++static int hostPorta(const char *url, char *host, size_t tam, int *porta) {
++  const char *p, *f, *dp;
++  size_t n;
++  int https;
++  if (!url || !(p = strstr(url, "://"))) return 0;
++  https = (size_t)(p - url) == 5 && !strncasecmp(url, "https", 5);
++  p += 3;
++  f = p + strcspn(p, "/?#");
++  if (*p == '[') {                                   // [::1]:port
++    const char *fe = memchr(p, ']', (size_t)(f - p));
++    if (!fe) return 0;
++    n = (size_t)(fe - p - 1);
++    if (n + 1 > tam) return 0;
++    memcpy(host, p + 1, n);
++    dp = fe[1] == ':' ? fe + 1 : NULL;
++  } else {
++    dp = memchr(p, ':', (size_t)(f - p));
++    n = (size_t)((dp ? dp : f) - p);
++    if (n + 1 > tam) return 0;
++    memcpy(host, p, n);
++  }
++  host[n] = 0;
++  for (n = 0; host[n]; n++) host[n] = (char)tolower((unsigned char)host[n]);
++  *porta = dp ? atoi(dp + 1) : https ? 443 : 80;
++  return host[0] != 0;
++}
++
++int servidor_url_segura(const char *url) { return url && !strncasecmp(url, "https://", 8); }
++
++int servidor_host_publico(const char *url) {
++  char h[256];
++  int porta, a, b, c, d;
++  size_t n;
++  if (!hostPorta(url, h, sizeof h, &porta)) return 1;
++  n = strlen(h);
++  if (!strcmp(h, "localhost") || !strcmp(h, "::1")) return 0;
++  if (n > 6 && !strcmp(h + n - 6, ".local")) return 0;
++  if (!strncmp(h, "127.", 4) || !strncmp(h, "10.", 3) || !strncmp(h, "192.168.", 8)) return 0;
++  if (sscanf(h, "%d.%d.%d.%d", &a, &b, &c, &d) == 4) {
++    if (a == 172 && b >= 16 && b <= 31) return 0;
++    if (a == 169 && b == 254) return 0;
++  }
++  return 1;
++}
++
++int servidor_e_oficial(const char *url) {
++  char a[256], b[256];
++  int pa, pb;
++  if (!nuvem_padrao_pronto()) return 0;
++  if (!hostPorta(url, a, sizeof a, &pa) || !hostPorta(nuvem_padrao_url(), b, sizeof b, &pb)) return 0;
++  return pa == pb && !strcmp(a, b);
++}
++
++// `"nome": true|false` inside [ini,fim): 1, 0, or -1 when absent or of another type.
++static int booleano(const char *ini, const char *fim, const char *nome) {
++  char pad[64];
++  const char *p;
++  size_t k;
++  snprintf(pad, sizeof pad, "\"%s\"", nome);
++  k = strlen(pad);
++  for (p = ini; p && p < fim && (p = strstr(p, pad)) && p < fim; p += k) {
++    const char *v = p + k;
++    while (v < fim && isspace((unsigned char)*v)) v++;
++    if (v >= fim || *v != ':') continue;
++    v++;
++    while (v < fim && isspace((unsigned char)*v)) v++;
++    if (fim - v >= 4 && !strncmp(v, "true", 4)) return 1;
++    if (fim - v >= 5 && !strncmp(v, "false", 5)) return 0;
++    return -1;
++  }
++  return -1;
++}
++
++// The object under a root key ("capabilities", "features"): 1 with [*o, *oFim), 0 when absent,
++// -1 when the key is there but is not an object.
++static int objeto(const char *p, const char *fim, const char *nome, const char **o, const char **oFim) {
++  char aspas[48];
++  const char *k, *a;
++  snprintf(aspas, sizeof aspas, "\"%s\"", nome);
++  if (!js_tem(p, fim, nome) || !(k = strstr(p, aspas)) || k >= fim) return 0;
++  a = strchr(k, '{');
++  if (!a || a >= fim || !(*oFim = js_fim(a)) || *oFim > fim) return -1;
++  // Only blanks and the colon between the key and the brace: otherwise it is not this key's value.
++  for (k += strlen(aspas); k < a; k++) if (*k != ':' && !isspace((unsigned char)*k)) return -1;
++  *o = a;
++  return 1;
++}
++
++// TWO SHAPES ARE ACCEPTED. NuvioTV's (NuvioMedia/self-host): version, service "nuvio", self_hosted,
++// backend_url, publishable_key, capabilities {email_password_auth, tv_login}. And the one forks and
++// hubs serve (Unitas Hub...): backend_url, anon_key and/or publishable_key, optional name, version and
++// features {auth, sync, addons}. Only backend_url and a key are required; a field that IS present must
++// still say the right thing (version 1, service nuvio, self_hosted true), so a document that claims to
++// be something else is still refused.
++int servidor_ler_descoberta(const char *json, ServidorDesc *d, char *erro, size_t errTam) {
++  char servico[64] = "", url[SRV_URL_MAX + 16] = "";
++  const char *p, *fim, *o = NULL, *oFim = NULL;
++  int temCap, temFeat;
++  if (!d) return 0;
++  memset(d, 0, sizeof *d);
++  p = json;
++  while (p && *p && isspace((unsigned char)*p)) p++;
++  if (!p || *p != '{' || !(fim = js_fim(p))) { poeErro(erro, errTam, E_DOC); return 0; }
++  if (!js_tem(p, fim, "backend_url") || (!js_tem(p, fim, "publishable_key") && !js_tem(p, fim, "anon_key"))) {
++    poeErro(erro, errTam, E_DOC);
++    return 0;
++  }
++  if (js_tem(p, fim, "version") && js_num(p, fim, "version", 0) != 1) { poeErro(erro, errTam, E_VERSAO); return 0; }
++  if (js_tem(p, fim, "service") &&
++      (!js_texto_raiz(p, "service", servico, sizeof servico) || strcasecmp(servico, "nuvio"))) {
++    poeErro(erro, errTam, E_SERVICO);
++    return 0;
++  }
++  if (js_tem(p, fim, "self_hosted") && booleano(p, fim, "self_hosted") != 1) {
++    poeErro(erro, errTam, E_NAOPROP);
++    return 0;
++  }
++  // backend_url: http(s), no credentials, query or fragment (the normalizer refuses all three, and
++  // strips the trailing slashes that would make "//auth/v1").
++  if (!js_texto_raiz(p, "backend_url", url, sizeof url) ||
++      !servidor_normalizar_url(url, d->backend, sizeof d->backend, NULL, 0)) {
++    memset(d, 0, sizeof *d);
++    poeErro(erro, errTam, E_CONFIG);
++    return 0;
++  }
++  // publishable_key first (the newer name), anon_key for older forks.
++  if (!js_texto_raiz(p, "publishable_key", d->chave, sizeof d->chave) || !d->chave[0])
++    js_texto_raiz(p, "anon_key", d->chave, sizeof d->chave);
++  if (!d->chave[0] || !servidor_chave_valida(d->chave)) {
++    memset(d, 0, sizeof *d);
++    poeErro(erro, errTam, E_CONFIG);
++    return 0;
++  }
++  temCap = objeto(p, fim, "capabilities", &o, &oFim);
++  if (temCap < 0) { memset(d, 0, sizeof *d); poeErro(erro, errTam, E_DOC); return 0; }
++  if (temCap) {
++    // NuvioTV's shape: absent = off (DiscoveryCapabilities defaults to false).
++    d->email = booleano(o, oFim, "email_password_auth") == 1;
++    d->qr = booleano(o, oFim, "tv_login") == 1;
++  } else {
++    // The hub shape: features.auth, on unless it says false; no features at all = everything on.
++    temFeat = objeto(p, fim, "features", &o, &oFim);
++    if (temFeat < 0) { memset(d, 0, sizeof *d); poeErro(erro, errTam, E_DOC); return 0; }
++    d->email = d->qr = !temFeat || booleano(o, oFim, "auth") != 0;
++  }
++  if (!d->email && !d->qr) {
++    memset(d, 0, sizeof *d);
++    poeErro(erro, errTam, E_AUTH);
++    return 0;
++  }
++  if (erro && errTam) erro[0] = 0;
++  return 1;
++}
++
++// ---------------------------------------------------------------- state
++
++void servidor_ao_trocar(void (*f)(void)) { esquecerConta = f; }
++int  servidor_proprio(void)   { return proprio; }
++const char *servidor_endereco(void) { return proprio ? endereco : ""; }
++int  servidor_tem_qr(void)    { return proprio ? temQr && baseQr[0] : nuvem_base_login()[0] != 0; }
++int  servidor_tem_email(void) { return proprio ? temEmail : 1; }
++
++static void copiaHost(const char *url, char *dst, size_t tam) {
++  const char *p = url && strstr(url, "://") ? strstr(url, "://") + 3 : url ? url : "";
++  size_t n = 0;
++  if (!dst || !tam) return;
++  while (p[n] && p[n] != '/' && n + 1 < tam) { dst[n] = p[n]; n++; }
++  dst[n] = 0;
++}
++void servidor_host(char *dst, size_t tam) { copiaHost(proprio ? endereco : nuvem_url(), dst, tam); }
++void servidor_host_oficial(char *dst, size_t tam) { copiaHost(nuvem_padrao_url(), dst, tam); }
++
++// The QR approval page: <backend>/tv-login (NuvioTV tvLoginWebBaseUrl). The server only demands
++// that it contain "/tv-login" and answers web_url = base + "?code=...". Empty without tv_login.
++static void montarBaseQr(char *dst, size_t tam, const char *b, int qr) {
++  if (!qr) dst[0] = 0;
++  else snprintf(dst, tam, "%s/tv-login", b);
++}
++
++static void gravar(void) {
++  Jsw w;
++  if (!proprio) { dados_apagar(ARQ_SERVIDOR); return; }   // official = no file
++  jsw_iniciar(&w);
++  jsw_obj_ini(&w);
++  jsw_ci(&w, "schema_version", 2);
++  jsw_cs(&w, "server_mode", "self_hosted");
++  jsw_cs(&w, "custom_server_url", endereco);
++  jsw_cs(&w, "backend_url", backend);
++  jsw_cs(&w, "publishable_key", chave);
++  jsw_ci(&w, "tv_login", temQr);
++  jsw_ci(&w, "email_login", temEmail);
++  jsw_obj_fim(&w);
++  dados_gravar(ARQ_SERVIDOR, jsw_texto_final(&w));
++  jsw_livre(&w);
++}
++
++static void ativar(void) {
++  if (proprio) nuvem_definir(backend, chave, baseQr);
++  else nuvem_definir(NULL, NULL, NULL);
++}
++
++void servidor_carregar(void) {
++  char *b = dados_ler(ARQ_SERVIDOR), modo[32] = "";
++  char e[SRV_URL_MAX + 16] = "", u[SRV_URL_MAX + 16] = "";
++  static char k[SRV_CHAVE_MAX + 16];
++  if (!b) return;
++  k[0] = 0;
++  js_texto_raiz(b, "server_mode", modo, sizeof modo);
++  js_texto_raiz(b, "custom_server_url", e, sizeof e);
++  js_texto_raiz(b, "backend_url", u, sizeof u);
++  js_texto_raiz(b, "publishable_key", k, sizeof k);
++  temQr = js_num(b, NULL, "tv_login", 0) != 0;
++  temEmail = js_num(b, NULL, "email_login", 0) != 0;
++  free(b);
++  if (strcmp(modo, "self_hosted")) { temQr = temEmail = 0; dados_apagar(ARQ_SERVIDOR); return; }
++  // A half file never becomes a server: the session saved next to it belongs to SOME server,
++  // and guessing which one would send its token to the wrong place. Back to official, logged out.
++  if (!servidor_normalizar_url(u, backend, sizeof backend, NULL, 0) ||
++      !servidor_normalizar_url(e[0] ? e : u, endereco, sizeof endereco, NULL, 0) ||
++      !servidor_chave_valida(k) || (!temQr && !temEmail)) {
++    printf("[servidor] servidor.json incompleto: voltando ao oficial, sem sessao\n");
++    proprio = 0; temQr = temEmail = 0;
++    backend[0] = endereco[0] = 0;
++    // Only the session: this runs at startup, before Trakt, profiles and sync are loaded,
++    // and the session is the one thing tied to the unknown server.
++    sessao_sair();
++    dados_apagar(ARQ_SERVIDOR);
++    return;
++  }
++  snprintf(chave, sizeof chave, "%s", k);
++  montarBaseQr(baseQr, sizeof baseQr, backend, temQr);
++  proprio = 1;
++  ativar();
++  printf("[servidor] servidor proprio restaurado\n");
++}
++
++static void trocar(void) {
++  if (esquecerConta) esquecerConta();
++}
++
++void servidor_esquecer(void) {
++  if (!proprio && !temQr && !temEmail) { dados_apagar(ARQ_SERVIDOR); return; }
++  // Only called with nobody signed in: what may be left is the private server's ANONYMOUS token
++  // (the QR flow's first step), which must never reach the official server.
++  if (proprio && !sessao_logada()) sessao_sair();
++  proprio = 0;
++  endereco[0] = backend[0] = chave[0] = baseQr[0] = 0;
++  temQr = temEmail = 0;
++  ativar();
++  dados_apagar(ARQ_SERVIDOR);
++  printf("[servidor] de volta ao oficial\n");
++}
++
++int servidor_aplicar_nuvem(void) {
++  int mudou = proprio;
++  if (mudou) trocar();
++  proprio = 0;
++  endereco[0] = backend[0] = chave[0] = baseQr[0] = 0;
++  temQr = temEmail = 0;
++  ativar();
++  gravar();
++  return mudou;
++}
++
++int servidor_aplicar_proprio(const char *hub, const ServidorDesc *d, char *erro, size_t errTam) {
++  char h[SRV_URL_MAX], b[SRV_URL_MAX];
++  int mudou;
++  if (!d || !servidor_chave_valida(d->chave) || (!d->qr && !d->email)) {
++    poeErro(erro, errTam, E_CONFIG);
++    return 0;
++  }
++  if (!servidor_normalizar_url(d->backend, b, sizeof b, NULL, 0)) { poeErro(erro, errTam, E_CONFIG); return 0; }
++  if (!servidor_normalizar_url(hub && *hub ? hub : b, h, sizeof h, erro, errTam)) return 0;
++  // The session is tied to the API and the key (the GoTrue that signed it). The typed address
++  // changing alone does not invalidate a token.
++  mudou = !proprio || strcmp(backend, b) || strcmp(chave, d->chave);
++  if (mudou) trocar();
++  proprio = 1;
++  snprintf(endereco, sizeof endereco, "%s", h);
++  snprintf(backend, sizeof backend, "%s", b);
++  snprintf(chave, sizeof chave, "%s", d->chave);
++  temQr = d->qr;
++  temEmail = d->email;
++  montarBaseQr(baseQr, sizeof baseQr, backend, temQr);
++  ativar();
++  gravar();
++  if (erro && errTam) erro[0] = 0;
++  return 1;
++}
++
++// ---------------------------------------------------------------- discovery
++
++// GET with redirects (never https -> http), at most SRV_DOC_MAX bytes. 1 = transport ok
++// (*st has the status, *corpo the body); 0 = no answer. -1 = the body was too large.
++static int baixar(const char *url, int *st, char **corpo) {
++  static const char *const cab[] = { "Accept: application/json", NULL };
++  RedePedido p;
++  RedeResposta r;
++  *st = 0; *corpo = NULL;
++  memset(&p, 0, sizeof p);
++  p.url = url;
++  p.cabecalhos = cab;
++  p.prazo_ms = PRAZO_S * 1000u;
++  p.max_bytes = SRV_DOC_MAX;
++  p.seguir = 1;
++  if (rede_pedir(&p, &r) || r.erro != REDE_INDISPONIVEL) {
++    int res = r.erro == REDE_LIMITE_CORPO ? -1 : r.erro == REDE_OK && r.status ? 1 : 0;
++    if (res == 1) {
++      *st = r.status;
++      *corpo = malloc(r.n_corpo + 1);
++      if (*corpo) { if (r.n_corpo) memcpy(*corpo, r.corpo, r.n_corpo); (*corpo)[r.n_corpo] = 0; }
++      else res = 0;
++    } else if (res == 0) {
++      printf("[servidor] descoberta sem resposta (erro %d)\n", (int)r.erro);
++    }
++    rede_resposta_limpar(&r);
++    return res;
++  }
++  rede_resposta_limpar(&r);
++  // No libcurl here (Android's HttpURLConnection fallback, the browser build): the simple GET,
++  // which follows redirects with the platform's own rules, and the cap checked afterwards.
++  *corpo = rede_baixar_st(url, PRAZO_S, cab, st);
++  if (!*corpo || !*st) {
++    free(*corpo); *corpo = NULL;
++    printf("[servidor] descoberta sem resposta (%s)\n", rede_ultimo_erro());
++    return 0;
++  }
++  if (strlen(*corpo) > SRV_DOC_MAX) { free(*corpo); *corpo = NULL; return -1; }
++  return 1;
++}
++
++// `ativoProprio`: whether a custom server was active when the discovery was asked for (picks
++// the wording of the "this is the official server" error).
++static int descobrir(const char *bruto, int ativoProprio, char *hub, size_t tamHub, ServidorDesc *d,
++                     char *erro, size_t errTam) {
++  char h[SRV_URL_MAX], url[SRV_URL_MAX + 32];
++  char *corpo = NULL;
++  int st = 0, ok;
++  if (d) memset(d, 0, sizeof *d);
++  if (!servidor_normalizar_url(bruto, h, sizeof h, erro, errTam)) return 0;
++  if (hub && tamHub) snprintf(hub, tamHub, "%s", h);
++  if (servidor_e_oficial(h)) {
++    char of[160];
++    servidor_host_oficial(of, sizeof of);
++    if (erro && errTam) snprintf(erro, errTam, i18n(ativoProprio ? E_OF_VOLTAR : E_OF_ATIVO), of);
++    return 0;
++  }
++  snprintf(url, sizeof url, "%s%s", h, WELL_KNOWN);
++  ok = baixar(url, &st, &corpo);
++  if (ok < 0) { poeErro(erro, errTam, E_GRANDE); return 0; }
++  if (!ok) { poeErro(erro, errTam, E_CONEXAO); return 0; }
++  if (st < 200 || st > 299) {
++    free(corpo);
++    if (erro && errTam) snprintf(erro, errTam, i18n(E_HTTP), st);
++    return 0;
++  }
++  ok = servidor_ler_descoberta(corpo, d, erro, errTam);
++  free(corpo);
++  printf("[servidor] descoberta %s\n", ok ? "ok" : "recusada");
++  return ok;
++}
++
++int servidor_descobrir_agora(const char *bruto, char *hub, size_t tamHub, ServidorDesc *d,
++                             char *erro, size_t errTam) {
++  return descobrir(bruto, proprio, hub, tamHub, d, erro, errTam);
++}
++
++// The thread's result is published under `trava`, tagged with the generation it was asked
++// for: a cancel (BACK) bumps `geracao`, and an answer from an older generation is dropped.
++static pthread_mutex_t trava = PTHREAD_MUTEX_INITIALIZER;
++static int      descEstado;
++static unsigned geracao;
++static char     pedidoBruto[SRV_URL_MAX + 16];
++static int      pedidoProprio;
++static char     resHub[SRV_URL_MAX];
++static ServidorDesc resDesc;
++static char     resErro[SRV_ERRO_MAX];
++
++static void *rotina(void *arg) {
++  unsigned g = (unsigned)(size_t)arg;
++  char bruto[SRV_URL_MAX + 16], h[SRV_URL_MAX], e[SRV_ERRO_MAX];
++  // Heap, not static: after a cancel a second discovery may run while this one is still
++  // waiting for its timeout. ~1.4 KB off the (small, on some TVs) thread stack.
++  ServidorDesc *d = calloc(1, sizeof *d);
++  int ok = 0, pp;
++  pthread_mutex_lock(&trava);
++  snprintf(bruto, sizeof bruto, "%s", pedidoBruto);
++  pp = pedidoProprio;
++  pthread_mutex_unlock(&trava);
++  h[0] = e[0] = 0;
++  if (d) ok = descobrir(bruto, pp, h, sizeof h, d, e, sizeof e);
++  else poeErro(e, sizeof e, E_CONEXAO);
++  pthread_mutex_lock(&trava);
++  if (g == geracao) {
++    snprintf(resHub, sizeof resHub, "%s", h);
++    if (d) resDesc = *d;
++    snprintf(resErro, sizeof resErro, "%s", e);
++    descEstado = ok ? SRV_DESC_OK : SRV_DESC_ERRO;
++  }
++  pthread_mutex_unlock(&trava);
++  if (d) { memset(d, 0, sizeof *d); free(d); }
++  return NULL;
++}
++
++int servidor_descobrir(const char *bruto, char *erro, size_t errTam) {
++  char h[SRV_URL_MAX];
++  pthread_t t;
++  unsigned g;
++  if (!servidor_normalizar_url(bruto, h, sizeof h, erro, errTam)) return 0;
++  pthread_mutex_lock(&trava);
++  if (descEstado == SRV_DESC_BUSCANDO) { pthread_mutex_unlock(&trava); return 0; }
++  snprintf(pedidoBruto, sizeof pedidoBruto, "%s", h);
++  pedidoProprio = proprio;
++  g = ++geracao;
++  descEstado = SRV_DESC_BUSCANDO;
++  pthread_mutex_unlock(&trava);
++  if (pthread_create(&t, NULL, rotina, (void *)(size_t)g) != 0) {
++    pthread_mutex_lock(&trava);
++    descEstado = SRV_DESC_PARADO;
++    pthread_mutex_unlock(&trava);
++    poeErro(erro, errTam, E_CONEXAO);
++    return 0;
++  }
++  pthread_detach(t);
++  return 1;
++}
++
++int servidor_descoberta_estado(void) {
++  int e;
++  pthread_mutex_lock(&trava);
++  e = descEstado;
++  pthread_mutex_unlock(&trava);
++  return e;
++}
++
++int servidor_descoberta_pegar(char *hub, size_t tamHub, ServidorDesc *d, char *erro, size_t errTam) {
++  int ok = 0;
++  pthread_mutex_lock(&trava);
++  if (descEstado == SRV_DESC_OK || descEstado == SRV_DESC_ERRO) {
++    ok = descEstado == SRV_DESC_OK;
++    if (hub && tamHub) snprintf(hub, tamHub, "%s", resHub);
++    if (d) *d = resDesc;
++    if (erro && errTam) snprintf(erro, errTam, "%s", resErro);
++    memset(&resDesc, 0, sizeof resDesc);
++    descEstado = SRV_DESC_PARADO;
++  }
++  pthread_mutex_unlock(&trava);
++  return ok;
++}
++
++void servidor_descoberta_cancelar(void) {
++  pthread_mutex_lock(&trava);
++  geracao++;
++  // A thread still in flight keeps running to its timeout, but its answer is dropped: a new
++  // discovery may start right away.
++  descEstado = SRV_DESC_PARADO;
++  pthread_mutex_unlock(&trava);
++}
+diff --git a/src/servidor.h b/src/servidor.h
+new file mode 100644
+index 0000000..81f0fc0
+--- /dev/null
++++ b/src/servidor.h
+@@ -0,0 +1,96 @@
++// Which account server the app talks to: the OFFICIAL Nuvio server (the build values, nuvem.c)
++// or a CUSTOM self-hosted one (github.com/NuvioMedia/self-host). The official server is the
++// default and the login screen looks exactly like it always did; a custom server is an option
++// tucked in the server menu (the "⋮" button at the top left of the login, loginservidor.h), the
++// same place and the same flow as the official NuvioTV client (ServerConnectionDialogs.kt).
++//
++// DISCOVERY (same policy as NuvioTV's ServerDiscoveryPolicy). The person types the Backend URL
++// their server administrator gave them; the app reads GET <url>/.well-known/nuvio:
++//   {"version":1,"service":"nuvio","self_hosted":true,"backend_url":"https://...",
++//    "publishable_key":"...","capabilities":{"email_password_auth":true,"tv_login":true}}
++// version must be 1, service "nuvio", self_hosted true; backend_url and publishable_key are
++// required; at least one sign-in capability must be on (both default to OFF). The QR approval
++// page is <backend_url>/tv-login. The official server's own address is refused (it is the
++// "Use official server" item, not a custom one). The document is capped at 64 KB and a redirect
++// never downgrades https to http.
++//
++// ISOLATION. Changing the endpoint wipes the account FIRST (session, Trakt, addons, caches:
++// the hook given to servidor_ao_trocar) and only then points nuvem.c at the new server. A JWT
++// signed by one GoTrue never goes to another. Re-applying the SAME endpoint keeps the session.
++//
++// Persistence: servidor.json in dados_dir(), next to sessao.txt. No file = official server.
++#ifndef NV_SERVIDOR_H
++#define NV_SERVIDOR_H
++#include <stddef.h>
++
++#define SRV_URL_MAX   256
++#define SRV_CHAVE_MAX 1100
++#define SRV_ERRO_MAX  240
++#define SRV_DOC_MAX   (64 * 1024)
++
++typedef struct {
++  char backend[SRV_URL_MAX];   // normalized, no trailing slash
++  char chave[SRV_CHAVE_MAX];   // publishable_key
++  int  qr;                     // capabilities.tv_login (absent = 0)
++  int  email;                  // capabilities.email_password_auth (absent = 0)
++} ServidorDesc;
++
++// PURE. Trims, assumes https:// when there is no scheme (http:// only when typed), rejects other
++// schemes, an empty host, user:password@, spaces/control characters, '?' and '#', drops a typed
++// "/.well-known/nuvio" suffix and trailing slashes. 1 = ok; 0 = `erro` has the reason (already
++// translated).
++int servidor_normalizar_url(const char *bruto, char *dst, size_t tam, char *erro, size_t errTam);
++
++// PURE. Reads the /.well-known/nuvio body with the policy above. 1 = ok.
++int servidor_ler_descoberta(const char *json, ServidorDesc *d, char *erro, size_t errTam);
++
++// 1 when the key can travel in a header: no space, no control character, no quote.
++int servidor_chave_valida(const char *chave);
++
++// PURE. 1 when `url` uses https.
++int servidor_url_segura(const char *url);
++// PURE. 0 for localhost, *.local, loopback, 10/8, 172.16/12, 192.168/16, 169.254/16; 1 otherwise
++// (NuvioTV isPublicServerHost). Picks the trust warning on the review dialog.
++int servidor_host_publico(const char *url);
++// 1 when `url` has the same host and port as the official server (the build's backend).
++int servidor_e_oficial(const char *url);
++
++// Call once at startup, AFTER nuvem_configurar and BEFORE sessao_iniciar: applies the saved
++// custom server, if any, without wiping anything (it is the same server as last time).
++void servidor_carregar(void);
++
++// What the account wipe is. Registered by main.c (ajustes_esquecer_conta); tests pass
++// sessao_sair. NULL = nothing is wiped (never in the app).
++void servidor_ao_trocar(void (*esquecer)(void));
++
++int         servidor_proprio(void);          // 1 = custom server active
++const char *servidor_endereco(void);         // the Backend URL the person typed; "" when official
++void        servidor_host(char *dst, size_t tam);  // "backend.example.com" for display
++void        servidor_host_oficial(char *dst, size_t tam);  // the official one, for messages
++int         servidor_tem_qr(void);           // the active server offers QR (TV) login
++int         servidor_tem_email(void);        // the active server offers e-mail login
++
++// Back to the official server. 1 when the endpoint changed (and the account was wiped).
++int servidor_aplicar_nuvem(void);
++// Back to the official server WITHOUT the account wipe (servidor_ao_trocar): for when there is no
++// account on the private server to protect. The sign-in screen always starts on the official server
++// (login.c), so a private server lives only while its account is signed in; signing out forgets it.
++void servidor_esquecer(void);
++// Custom endpoint. `hub` = what the person typed (normalized); `d` = the discovery result.
++// 1 = applied (the account was wiped if the endpoint changed). 0 = `erro`.
++int servidor_aplicar_proprio(const char *hub, const ServidorDesc *d, char *erro, size_t errTam);
++
++// DISCOVERY, on its own thread (the request blocks up to 10 s; the drawing loop never waits).
++enum { SRV_DESC_PARADO = 0, SRV_DESC_BUSCANDO, SRV_DESC_OK, SRV_DESC_ERRO };
++// Starts it. 0 = the address is invalid (`erro`) or a discovery is already running.
++int  servidor_descobrir(const char *bruto, char *erro, size_t errTam);
++int  servidor_descoberta_estado(void);
++// Takes the finished result (OK or ERRO) and returns to PARADO. 1 when OK.
++int  servidor_descoberta_pegar(char *hub, size_t tamHub, ServidorDesc *d, char *erro, size_t errTam);
++// Forgets the request in flight: its answer is discarded when it arrives.
++void servidor_descoberta_cancelar(void);
++// The same request, synchronous. For tests and for the thread itself.
++int  servidor_descobrir_agora(const char *bruto, char *hub, size_t tamHub, ServidorDesc *d,
++                              char *erro, size_t errTam);
++
++#endif
+diff --git a/src/sessao.c b/src/sessao.c
+index ec14e25..b2aa861 100644
+--- a/src/sessao.c
++++ b/src/sessao.c
+@@ -30,6 +30,9 @@ static void identidadePerfilTravar(void) {
+ }
+ 
+ #define ARQ_SESSAO "sessao.txt"
++#define ARQ_LOCAL  "modo-local.txt"
++// Local-only mode (sessao.h). Main thread only: read at sessao_iniciar, changed by the screens.
++static int modoLocal;
+ // MEASURED: the start response itself carries `poll_interval_seconds` (3 on today's
+ // server). This value is only the default for when it does not come: the real
+ // interval comes from the server, which is the one that knows what cost it can bear.
+@@ -778,9 +781,15 @@ static void soltar(void *(*rotina)(void *)) {
+ }
+ 
+ void sessao_iniciar(void) {
+-  char *buf = dados_ler(ARQ_SESSAO);
+-  char *l1, *l2, *l3;
+-  if (!buf) return;
++  char *buf, *l1, *l2, *l3;
++  { char *m = dados_ler(ARQ_LOCAL);
++    modoLocal = m && m[0] == '1';
++    free(m); }
++  buf = dados_ler(ARQ_SESSAO);
++  if (!buf) {
++    if (modoLocal) printf("[sessao] modo local (sem conta)\n");
++    return;
++  }
+   l1 = buf;
+   l2 = strchr(l1, '\n');
+   if (l2) { *l2++ = 0; l3 = strchr(l2, '\n'); if (l3) *l3++ = 0; } else l3 = NULL;
+@@ -805,7 +814,26 @@ void sessao_iniciar(void) {
+   if (acesso[0] && !anonima) {
+     estado = SES_LOGADO;
+     printf("[sessao] sessao restaurada (%s)\n", sub[0] ? sub : "sem sub");
+-  }
++    // An account wins over a leftover local-mode flag (both can only coexist after a crash
++    // between the sign-in and the flag being cleared).
++    if (modoLocal) sessao_sair_local();
++  } else if (modoLocal) printf("[sessao] modo local (sem conta)\n");
++}
++
++int sessao_local(void) { return modoLocal; }
++int sessao_dentro(void) { return modoLocal || sessao_logada(); }
++void sessao_entrar_local(void) {
++  sessao_cancelar();   // the QR poll stops asking the server
++  modoLocal = 1;
++  dados_gravar(ARQ_LOCAL, "1\n");
++  dados_sincronizar_logo();
++  printf("[sessao] modo local ligado\n");
++}
++void sessao_sair_local(void) {
++  if (!modoLocal) return;
++  modoLocal = 0;
++  dados_apagar(ARQ_LOCAL);
++  printf("[sessao] modo local desligado\n");
+ }
+ 
+ SesEstado   sessao_estado(void)   { return estado; }
+@@ -918,6 +946,8 @@ void sessao_passo(unsigned agoraMs) {
+   }
+ }
+ 
++int sessao_ocupada(void) { return fioVivo || emailPedido; }
++
+ void sessao_cancelar(void) {
+   if (estado == SES_PEDINDO || estado == SES_AGUARDANDO ||
+       estado == SES_TROCANDO || estado == SES_ERRO) {
+diff --git a/src/sessao.h b/src/sessao.h
+index 406c020..e7fa163 100644
+--- a/src/sessao.h
++++ b/src/sessao.h
+@@ -78,6 +78,11 @@ void sessao_passo(unsigned agoraMs);
+ 
+ void sessao_cancelar(void);
+ 
++// 1 while a login request is in flight (code, poll, exchange, e-mail). The self-hosted server
++// switch waits for it: a thread finishing after the swap would store a token of the OLD server.
++// Cleared by sessao_passo on the main loop.
++int  sessao_ocupada(void);
++
+ // EMAIL AND PASSWORD LOGIN (#216), the same as the web app (authManager.js
+ // signInWithEmail): POST /auth/v1/token?grant_type=password with the anonymous key.
+ // The session is saved EXACTLY like the QR one (sessao.txt). Interrupts the QR flow.
+@@ -96,6 +101,18 @@ void sessao_email_erro_de(int status, const char *corpo, char *dst, unsigned tam
+ // which is what the user expects from "sign out".
+ void sessao_sair(void);
+ 
++// LOCAL-ONLY MODE: the person chose "Usar sem conta" on the login screen. The app opens on the
++// home with what is kept on this TV (addons added here, history, the list) and talks to no
++// account server. It is NOT a session: sessao_logada() stays 0, so sync, profiles from the
++// account and everything else that needs one stays off. Saved on disk so the choice survives a
++// restart; a real sign-in and "Entrar em uma conta" in Settings clear it.
++int  sessao_local(void);
++void sessao_entrar_local(void);
++void sessao_sair_local(void);
++// Someone is using the app: signed in, or in local-only mode. For what the SCREENS show (the
++// home instead of the login, the island, the reminders), never for what talks to an account.
++int  sessao_dentro(void);
++
+ // AUTHENTICATED RPC as the user. Returns the body (freed by the caller) or NULL.
+ // On a 401 it renews the token and repeats ONCE; if the renewal is REFUSED (4xx), the
+ // session falls back to SES_DESLOGADO instead of sitting in a limbo where the app
+diff --git a/src/sistexto.h b/src/sistexto.h
+index 096a0bd..6e3d439 100644
+--- a/src/sistexto.h
++++ b/src/sistexto.h
+@@ -65,7 +65,7 @@ int   st_teclado_do_app(void);
+ int   st_ime_abrir(int dono, const char *inicial, int max);
+ // Type of the NEXT st_ime_abrir (consumed by it): Android opens the e-mail or the
+ // password keyboard (no suggestions, does not learn what was typed).
+-enum { ST_IME_TEXTO = 0, ST_IME_EMAIL = 1, ST_IME_SENHA = 2 };
++enum { ST_IME_TEXTO = 0, ST_IME_EMAIL = 1, ST_IME_SENHA = 2, ST_IME_URL = 3 };
+ void  st_ime_tipo(int tipo);
+ // Starts dictation (permission, the app's recogniser, or the fallback steps).
+ int   st_voz_iniciar(int dono);
+diff --git a/src/sync.c b/src/sync.c
+index 1913096..39e7774 100644
+--- a/src/sync.c
++++ b/src/sync.c
+@@ -2,6 +2,7 @@ void servidores_esquecer_todos(void);   // servidores.c: wipe every profile's to
+ #include "sync.h"
+ #include <time.h>
+ #include "sessao.h"
++#include "addonslocal.h"
+ #include "nuvem.h"
+ #include "perfis.h"
+ #include "perfisessao.h"
+@@ -2079,7 +2080,9 @@ int sync_editar_addon(const char *de, const char *para, const char *nome) {
+   int perfil = perfis_ativo(), perfilAddons = perfis_ativo_addons(), n, ne, i, k;
+   unsigned geracao = contacache_geracao();
+   int donoLista = addons_perfil_da_lista();
+-  if (!sessao_logada() || (donoLista && donoLista != perfil)) return SYNC_ADD_SEM_CONTA;
++  // Local-only mode (sessao.h): the same checks, then the list changes on this TV only.
++  int local = !sessao_logada() && sessao_local();
++  if (!local && (!sessao_logada() || (donoLista && donoLista != perfil))) return SYNC_ADD_SEM_CONTA;
+   memset(&nova, 0, sizeof nova);
+   snprintf(nova.a.nome, sizeof nova.a.nome, "%s", nome && *nome ? nome : "Addon");
+   if (para) {
+@@ -2099,6 +2102,12 @@ int sync_editar_addon(const char *de, const char *para, const char *nome) {
+   if (!para && i < 0) return SYNC_ADD_INVALIDO;
+   // An empty list is refused everywhere (it looks like a failed read), so the last one stays.
+   if (!para && n <= 1) return SYNC_ADD_ULTIMO;
++  if (local) {
++    n = edicoesAplicar(&nova, 1, l, n);
++    if (!addons_definir_lista(l, n)) return SYNC_ADD_INVALIDO;
++    addonslocal_gravar();
++    return SYNC_ADD_OK;
++  }
+   snprintf(usuario, sizeof usuario, "%s", sessao_usuario());
+ 
+   pthread_mutex_lock(&addonsToggleTrava);
+diff --git a/src/teclado.c b/src/teclado.c
+index 7a03af4..f9ff9ed 100644
+--- a/src/teclado.c
++++ b/src/teclado.c
+@@ -429,7 +429,8 @@ static void teRefluir(void) {
+ #endif
+ static void abrirImeAgora(void);
+ void teclado_tipo(int tipo) {
+-  tipoIme = tipo == TECLADO_TIPO_EMAIL ? ST_IME_EMAIL : tipo == TECLADO_TIPO_SENHA ? ST_IME_SENHA : ST_IME_TEXTO;
++  tipoIme = tipo == TECLADO_TIPO_EMAIL ? ST_IME_EMAIL : tipo == TECLADO_TIPO_SENHA ? ST_IME_SENHA :
++            tipo == TECLADO_TIPO_URL ? ST_IME_URL : ST_IME_TEXTO;
+   ehSenha = tipo == TECLADO_TIPO_SENHA;
+   mascarar = ehSenha;
+   semCel = tipo == TECLADO_TIPO_EMAIL || tipo == TECLADO_TIPO_SENHA;
+diff --git a/src/teclado.h b/src/teclado.h
+index 2971bc1..03d11cb 100644
+--- a/src/teclado.h
++++ b/src/teclado.h
+@@ -68,7 +68,9 @@ void teclado_permitir_vazio(int permitir);
+ // EMAIL and SENHA (#216) also remove the phone mode: whoever signs in by e-mail is whoever has no phone at
+ // hand. EMAIL gets 13 columns and a row of shortcuts (.com, @gmail.com...); SENHA gets "mostrar/ocultar".
+ // Where the system keyboard opens on its own (Android), it already opens here.
+-enum { TECLADO_TIPO_TEXTO = 0, TECLADO_TIPO_EMAIL, TECLADO_TIPO_SENHA };
++// URL (self-hosted server address): asks the system for the address keyboard (no autocorrect, "/" and
++// "." on the first page); the grid and the phone stay available.
++enum { TECLADO_TIPO_TEXTO = 0, TECLADO_TIPO_EMAIL, TECLADO_TIPO_SENHA, TECLADO_TIPO_URL };
+ void teclado_tipo(int tipo);
+ // Password: dots (1) or text (0). Whoever opens can start by showing it; whoever closes reads what the
+ // person chose.
+diff --git a/tools/env.sh b/tools/env.sh
+index 9e33c2e..f9788e4 100755
+--- a/tools/env.sh
++++ b/tools/env.sh
+@@ -86,9 +86,13 @@ if [ "${NUVIO_REQUIRE_ALL:-0}" = 1 ]; then
+ fi
+ 
+ MISSING_CORE=()
++# None of the three: the app uses the official Nuvio server built into nuvem.c. Only a HALF set
++# (an address without its key, or the other way round) is a configuration error.
++if [ -n "$URL$KEY" ]; then
+ [ -n "$URL" ] || MISSING_CORE+=(NUVIO_SUPABASE_URL)
+ [ -n "$KEY" ] || MISSING_CORE+=(NUVIO_SUPABASE_ANON_KEY)
+ [ -n "$TVB" ] || MISSING_CORE+=(TV_LOGIN_WEB_BASE_URL)
++fi
+ if [ "${#MISSING_CORE[@]}" -gt 0 ]; then
+   if [ "$REQUIRE_CORE" -eq 1 ]; then
+     # A build produtiva nao pode instalar e so descobrir na tela de login que
