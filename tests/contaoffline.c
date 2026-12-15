@@ -133,6 +133,8 @@ char *sessao_tabela(const char *t, const char *q, int *st) {
   return strdup(!strcmp(t, "addons") ? ADDONS : "[]");
 }
 int  sessao_logada(void)          { return 1; }
+int  sessao_local(void)           { return 0; }   // local-only mode (sessao.h): off here
+int  addonslocal_gravar(void)     { return 0; }
 const char *sessao_usuario(void)  { return usuario; }
 int  nuvem_freio_ativo(void)      { return 0; }
 int  nuvem_erro_ausente(const char *c) { (void)c; return 0; }

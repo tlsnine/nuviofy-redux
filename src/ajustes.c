@@ -2751,8 +2751,10 @@ int ajustes_foco_no_indice(void) { return focoIndice; }
 // `sairArmado` guarda QUAL linha esta armada (0 = nenhuma; nenhuma das tres
 // e a opcao 0 do enum).
 static int sairArmado;
+// Local-only mode (sessao.h): the "Sair da conta" row becomes "Entrar em uma conta" and wipes nothing.
+static int ajModoLocal(void) { return sessao_local() && !sessao_logada(); }
 static int pedeConfirmacao(int op) {
-  return op == AJ_SAIR || op == AJ_IPTV_REMOVER || op == AJ_STALKER_LIMPAR || op == AJ_XTREAM_LIMPAR || op == AJ_M3U_LIMPAR || op == AJ_JF_SAIR ||
+  return (op == AJ_SAIR && !ajModoLocal()) || op == AJ_IPTV_REMOVER || op == AJ_STALKER_LIMPAR || op == AJ_XTREAM_LIMPAR || op == AJ_M3U_LIMPAR || op == AJ_JF_SAIR ||
          op == AJ_EM_SAIR || op == AJ_PX_SAIR;
 }
 
@@ -7223,6 +7225,7 @@ static const char *rotuloOpcao(int op) {
   if(op==AJ_IPTV_CANCELAR && !iptvForm.nova)return "Voltar";
   if (op == AJ_FALHA_ADDON_LIMITE && faAddonEditar[0]) return faAddonTitulo;
   if (op == AJ_ATUALIZAR && !atualizacao_nova()[0]) return "Procurar atualização";
+  if (op == AJ_SAIR && ajModoLocal()) return "Entrar em uma conta";
   if (rotuloNovo(op)) return rotuloNovo(op);
   return OPCOES[op].rotulo;
 }
@@ -7637,6 +7640,7 @@ static const char *textoLeitura(int op) {
   // voltar: o login fala com o mesmo servidor (#215 — a pessoa saiu para
   // "consertar" os addons sumidos e nao conseguiu entrar de novo). A linha
   // armada diz isso antes do segundo OK.
+  if (op == AJ_SAIR && ajModoLocal()) return i18n("Usando sem conta");
   if (op == AJ_SAIR)
     return sairArmado != op ? ""
          : sync_servidor_fora() ? i18n("Servidor da conta fora do ar: OK de novo sai mesmo assim")
@@ -8424,7 +8428,9 @@ static const char *ajudaOpcaoBase(int op) {
     case AJ_WETRAKR: return "Conecta a sua conta do WeTrakr: o que você assiste aparece lá e fica marcado como visto ao chegar ao fim. Só envia, não lê.";
     case AJ_FLOPPY: return "Conecta o seu servidor Floppy: o que você assiste vai para o diário dele. Só envia, não lê.";
     case AJ_DISCORD: return "Mostra no seu perfil do Discord o que você está assistindo, com o cartaz e o tempo. Só sai alguma coisa enquanto um vídeo toca neste perfil.";
-    case AJ_SAIR: return "Sai da conta nesta TV e apaga daqui a sessão, os addons e o progresso guardados.";
+    case AJ_SAIR:
+      return ajModoLocal() ? "Abre a tela de entrada para usar uma conta Nuvio. Os addons adicionados nesta TV continuam guardados."
+                           : "Sai da conta nesta TV e apaga daqui a sessão, os addons e o progresso guardados.";
     case AJ_LIMPAR_CACHE: return "Remove arquivos temporários. Mantém perfis, contas, progresso e addons.";
     case AJ_ESPACO: return "Uso atual de memória pelo cache de imagens, não espaço ocupado no armazenamento da TV.";
     case AJ_TEX_MB: return "Quanta memória o cache de imagens pode usar. Automático escolhe pela RAM da TV. Um valor acima do que esta TV suporta é reduzido ao máximo dela — o painel ao lado mostra o teto em vigor.";
@@ -8580,7 +8586,8 @@ static const char *efeitoOpcao(int op) {
     case AJ_STALKER_LIMPAR: case AJ_XTREAM_LIMPAR:
       return "Pede o OK duas vezes. Para voltar a usar é preciso digitar tudo de novo.";
     case AJ_SAIR:
-      return "Pede o OK duas vezes. Para voltar é preciso entrar de novo pelo QR.";
+      return ajModoLocal() ? "Para voltar a usar sem conta, escolha Usar sem conta na tela de entrada."
+                           : "Pede o OK duas vezes. Para voltar é preciso entrar de novo pelo QR.";
     case AJ_SALVOS_DEST:
       return "Escolhe de onde vem a Biblioteca e para onde o + também publica. A lista desta TV recebe o título em todos os casos.";
     case AJ_WETRAKR:
@@ -10572,27 +10579,17 @@ static void eventoTela(const SDL_Event *e) {
       if (discord_estado() == DIS_LIGADO) discord_esquecer(); else discord_comecar();
       return;
     }
+    if (focoOp == AJ_SAIR && ajModoLocal()) {
+      // Local-only mode: back to the login screen; nothing on this TV is erased.
+      sessao_sair_local();
+      sair = 1;
+      return;
+    }
     if (focoOp == AJ_SAIR) {
       // Sair apaga a sessao do disco. Chega aqui so no SEGUNDO OK (ver
       // pedeConfirmacao, acima): o primeiro arma e a linha diz o que o
       // proximo faz; qualquer movimento desarma (focar).
-      sessao_sair();
-      traktauth_esquecer();
-      simklauth_esquecer();
-      simkl_esquecer();
-      floppy_esquecer();
-      wetrakr_esquecer();   // Casa (2026-12-14)
-      // A ordem e o liga/desliga das fileiras sao da home de QUEM SAIU, como a
-      // ordem que vem da conta (ver catordem_esquecer). Sem isto, a proxima
-      // pessoa herda a home montada pela anterior.
-      fil_esquecer();
-      // As listas FIXADAS tambem sao da conta que saiu: uma lista do Trakt
-      // presa na Biblioteca continuaria ali, com o nome de quem foi embora, e
-      // a fileira dela na home tentaria buscar itens com o token novo.
-      lst_esquecer_conta();
-      // A sessao sozinha nao basta: addons, Trakt, perfil e progresso ficariam
-      // para a proxima pessoa. Ver o cabecalho de sync_esquecer_usuario.
-      sync_esquecer_usuario();
+      ajustes_esquecer_conta();
       sair = 1;   // volta para a home, que cai no login no proximo quadro
     }
   }
@@ -10601,6 +10598,29 @@ static void eventoTela(const SDL_Event *e) {
     if (s >= 0 && s < nSecoes) focarSecao(s);
   }
 
+}
+
+// EVERYTHING that belongs to the account on this TV: the "Sair da conta" row and the
+// self-hosted server switch (servidor.c, via servidor_ao_trocar) both wipe through here, so a
+// new server never inherits the previous one's session, Trakt, addons or home.
+void ajustes_esquecer_conta(void) {
+  sessao_sair();
+  traktauth_esquecer();
+  simklauth_esquecer();
+  simkl_esquecer();
+  floppy_esquecer();
+  wetrakr_esquecer();   // Casa (2026-12-14)
+  // A ordem e o liga/desliga das fileiras sao da home de QUEM SAIU, como a
+  // ordem que vem da conta (ver catordem_esquecer). Sem isto, a proxima
+  // pessoa herda a home montada pela anterior.
+  fil_esquecer();
+  // As listas FIXADAS tambem sao da conta que saiu: uma lista do Trakt
+  // presa na Biblioteca continuaria ali, com o nome de quem foi embora, e
+  // a fileira dela na home tentaria buscar itens com o token novo.
+  lst_esquecer_conta();
+  // A sessao sozinha nao basta: addons, Trakt, perfil e progresso ficariam
+  // para a proxima pessoa. Ver o cabecalho de sync_esquecer_usuario.
+  sync_esquecer_usuario();
 }
 
 static void aj2Atualizar(float dt);

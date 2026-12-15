@@ -53,6 +53,7 @@
         android:allowBackup="false"
         android:largeHeap="true"
         android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:hasCode="true"
         android:extractNativeLibs="true"
         android:theme="@style/Tema.Nuvio">

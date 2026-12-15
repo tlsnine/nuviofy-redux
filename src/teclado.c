@@ -429,7 +429,8 @@ static void teRefluir(void) {
 #endif
 static void abrirImeAgora(void);
 void teclado_tipo(int tipo) {
-  tipoIme = tipo == TECLADO_TIPO_EMAIL ? ST_IME_EMAIL : tipo == TECLADO_TIPO_SENHA ? ST_IME_SENHA : ST_IME_TEXTO;
+  tipoIme = tipo == TECLADO_TIPO_EMAIL ? ST_IME_EMAIL : tipo == TECLADO_TIPO_SENHA ? ST_IME_SENHA :
+            tipo == TECLADO_TIPO_URL ? ST_IME_URL : ST_IME_TEXTO;
   ehSenha = tipo == TECLADO_TIPO_SENHA;
   mascarar = ehSenha;
   semCel = tipo == TECLADO_TIPO_EMAIL || tipo == TECLADO_TIPO_SENHA;

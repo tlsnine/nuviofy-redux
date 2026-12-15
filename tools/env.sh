@@ -86,9 +86,13 @@ if [ "${NUVIO_REQUIRE_ALL:-0}" = 1 ]; then
 fi
 
 MISSING_CORE=()
+# None of the three: the app uses the official Nuvio server built into nuvem.c. Only a HALF set
+# (an address without its key, or the other way round) is a configuration error.
+if [ -n "$URL$KEY" ]; then
 [ -n "$URL" ] || MISSING_CORE+=(NUVIO_SUPABASE_URL)
 [ -n "$KEY" ] || MISSING_CORE+=(NUVIO_SUPABASE_ANON_KEY)
 [ -n "$TVB" ] || MISSING_CORE+=(TV_LOGIN_WEB_BASE_URL)
+fi
 if [ "${#MISSING_CORE[@]}" -gt 0 ]; then
   if [ "$REQUIRE_CORE" -eq 1 ]; then
     # A build produtiva nao pode instalar e so descobrir na tela de login que

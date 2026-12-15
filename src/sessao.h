@@ -78,6 +78,11 @@ void sessao_passo(unsigned agoraMs);
 
 void sessao_cancelar(void);
 
+// 1 while a login request is in flight (code, poll, exchange, e-mail). The self-hosted server
+// switch waits for it: a thread finishing after the swap would store a token of the OLD server.
+// Cleared by sessao_passo on the main loop.
+int  sessao_ocupada(void);
+
 // EMAIL AND PASSWORD LOGIN (#216), the same as the web app (authManager.js
 // signInWithEmail): POST /auth/v1/token?grant_type=password with the anonymous key.
 // The session is saved EXACTLY like the QR one (sessao.txt). Interrupts the QR flow.
@@ -95,6 +100,18 @@ void sessao_email_erro_de(int status, const char *corpo, char *dst, unsigned tam
 // Erases the tokens from disk and memory. After this the app has no account at all,
 // which is what the user expects from "sign out".
 void sessao_sair(void);
+
+// LOCAL-ONLY MODE: the person chose "Usar sem conta" on the login screen. The app opens on the
+// home with what is kept on this TV (addons added here, history, the list) and talks to no
+// account server. It is NOT a session: sessao_logada() stays 0, so sync, profiles from the
+// account and everything else that needs one stays off. Saved on disk so the choice survives a
+// restart; a real sign-in and "Entrar em uma conta" in Settings clear it.
+int  sessao_local(void);
+void sessao_entrar_local(void);
+void sessao_sair_local(void);
+// Someone is using the app: signed in, or in local-only mode. For what the SCREENS show (the
+// home instead of the login, the island, the reminders), never for what talks to an account.
+int  sessao_dentro(void);
 
 // AUTHENTICATED RPC as the user. Returns the body (freed by the caller) or NULL.
 // On a 401 it renews the token and repeats ONCE; if the renewal is REFUSED (4xx), the

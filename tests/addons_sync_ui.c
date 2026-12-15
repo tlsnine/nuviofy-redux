@@ -33,6 +33,7 @@ void teclado_atualizar(float dt, Uint32 a) { (void)dt; (void)a; }
 int teclado_resultado(void) { return 0; }
 const char *teclado_texto(void) { return ""; }
 int sessao_logada(void) { return logada; }
+int  sessao_local(void)           { return 0; }   // local-only mode (sessao.h): off here
 int sync_manual_addons_rodando(void) { return ocupado; }
 int sync_manual_addons(void) { pedidos++; ocupado = 1; return 1; }
 const char *i18n(const char *s) { return s; }

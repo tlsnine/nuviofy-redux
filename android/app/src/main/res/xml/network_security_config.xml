@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Same behaviour as usesCleartextTraffic="true" (self-hosted servers on the LAN often use
+     plain http://), plus user-installed CAs in debug builds only, for testing a self-hosted
+     server behind a private CA. Release builds trust the system store alone. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>

@@ -31,6 +31,7 @@
 #include "pluginsui.h"
 #include "login.h"
 #include "sessao.h"
+#include "addonslocal.h"
 #include "perfis.h"
 #include "fontevolta.h"
 #include "cacheboost.h"
@@ -4118,6 +4119,11 @@ int app_iniciar(const char *dirArte) {
       arranque_etapa("app_iniciar/perfilsel_continuar_ativo");
       perfilsel_continuar_ativo();
     }
+  } else if (sessao_local()) {
+    // LOCAL-ONLY MODE (sessao.h): the home with what this TV keeps, no account cycle.
+    // (Its addons are loaded in main.c, after the package list: addonslocal.h.)
+    tela = TELA_HOME;
+    perfilsel_continuar_ativo();
   } else {
     tela = TELA_LOGIN;
     arranque_etapa("app_iniciar/login_iniciar");
@@ -5062,7 +5068,17 @@ void app_atualizar(float dt, Uint32 agora) {
     // A troca so acontece AQUI, quando a sessao existe de verdade — nao no
     // instante em que o servidor respondeu. Assim a home nunca abre com uma
     // sessao pela metade.
+    if (login_local()) {
+      // "Usar sem conta": straight to the home, as a restart in local mode does.
+      addonslocal_carregar();
+      desc_repetir();
+      tela = TELA_HOME;
+      perfilsel_continuar_ativo();
+      menu_definir_destino(MENU_INICIO);
+      return;
+    }
     if (login_concluido()) {
+      sessao_sair_local();   // an account replaces local-only mode
       // Logo apos entrar, o primeiro ciclo de sync: e ele que descobre quantos
       // perfis a conta tem, e sem isso a tela de escolha nao teria o que
       // mostrar.
@@ -5082,7 +5098,7 @@ void app_atualizar(float dt, Uint32 agora) {
   // Sessao perdida no meio do uso (renovacao recusada): voltar ao login e a
   // unica saida honesta. Continuar na home mostraria o catalogo de exemplo do
   // pacote como se fosse o da pessoa.
-  if (!sessao_logada()
+  if (!sessao_dentro()
 #ifdef NV_LINUX_DESKTOP
       && !uiPreview
 #endif
@@ -7129,7 +7145,7 @@ void app_atualizar(float dt, Uint32 agora) {
   avisos_atualizar(dt, agora);
   // Lembretes de programa: so com alguem dentro do app (nao no login nem na
   // escolha de perfil), uma conferencia por segundo no maximo.
-  if (sessao_logada() && tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL) {
+  if (sessao_dentro() && tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL) {
     char lid[80], lnome[120], lbase[600];
     CatItem it;
     glem_passo(dt, agora);
@@ -7624,7 +7640,7 @@ void app_desenhar(Uint32 agora) {
   // no primeiro quadro em que ele pode ser visto (ver avisos.c).
   // (perfilsel_concluido NAO serve de guarda: "Voltar: continuar como X" sai
   // da escolha com `sair`, nunca com `concluido`, e a central ficaria muda.)
-  if (!registro_aberto() && !player_aberto() && sessao_logada() &&
+  if (!registro_aberto() && !player_aberto() && sessao_dentro() &&
       tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL)
     avisos_desenhar(agora);
   // A ILHA DO RELOGIO (ilha.h): mesmas guardas da central — com a pessoa
@@ -7683,7 +7699,7 @@ void app_desenhar(Uint32 agora) {
     } else ilha_atividade_detalhes(NULL, NULL);
   } else ilha_atividade_detalhes(NULL, NULL);
   if (guia_atualizando_lista()) ilha_atividade(i18n("Atualizando a lista de canais…"), -1.0f);
-  if (!registro_aberto() && !player_aberto() && sessao_logada() &&
+  if (!registro_aberto() && !player_aberto() && sessao_dentro() &&
       tela != TELA_LOGIN && tela != TELA_ESCOLHA_PERFIL) {
     ilha_relogio_visivel(relogioCabe() && ajustes_relogio_ligado());
     ilha_posicionar(1);
@@ -7706,7 +7722,7 @@ void app_desenhar(Uint32 agora) {
   }
   // O cartao do lembrete fica acima do player e da tela: e um aviso com hora.
   CAMADA_SE(glem_cartao_aberto());
-  if (!registro_aberto() && sessao_logada() && tela != TELA_LOGIN &&
+  if (!registro_aberto() && sessao_dentro() && tela != TELA_LOGIN &&
       tela != TELA_ESCOLHA_PERFIL)
     glem_desenhar(agora);
   CAMADA_SE(recenviar_aberto());
@@ -7736,7 +7752,7 @@ void app_desenhar(Uint32 agora) {
   CAMADA_SE(registro_aberto());
   registro_desenhar();
   // A ilha do relogio fica acima do painel de registro, no canto de sempre.
-  if (registro_aberto() && sessao_logada()) {
+  if (registro_aberto() && sessao_dentro()) {
     ilha_relogio_visivel(ajustes_relogio_ligado());
     ilha_pip_visivel(0);   // Casa (2026-12-12): not the last Home state under the log panel
     ilha_posicionar(1);

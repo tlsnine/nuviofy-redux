@@ -3,6 +3,8 @@
 #include "logoapp.h"
 #include "sessao.h"
 #include "nuvem.h"
+#include "servidor.h"
+#include "loginservidor.h"
 #include "qrtex.h"
 #include "gfx.h"
 #include "text.h"
@@ -19,7 +21,9 @@
 
 // The QR is the main path, and not by taste. MEASURED in the server's response: the code has 32 hexadecimal digits and the URL ~63 characters. Nobody
 // transcribes that from the TV to the phone without error - without the QR, this screen does not work.
-#define LG_QR_LADO       440.0f
+// 360, not the 440 it had: the button stack under the code gained "Usar sem conta" and the screen
+// still has to end above the bottom margin. A 360 px code still reads from across the room.
+#define LG_QR_LADO       360.0f
 #define LG_BLOCO_W      lgBlocoW()
 #define LG_PILL_W        360.0f
 #define LG_PILL_H         76.0f
@@ -41,12 +45,17 @@ static float pulso;
 // (scanning one's own screen does not work) or has no other device. The fields open the keyboard modal (teclado.h), which on Android calls the system
 // keyboard and on TV offers the grid, dictation and the phone.
 enum { LG_QR = 0, LG_EMAIL };
-enum { LE_EMAIL = 0, LE_SENHA, LE_MOSTRAR, LE_ENTRAR, LE_QR, LE_N };
+enum { LE_EMAIL = 0, LE_SENHA, LE_MOSTRAR, LE_ENTRAR, LE_QR, LE_LOCAL, LE_N };
 static int modo, foco, focoQr;
+// The server menu button ("⋮", top left, loginservidor.h), as in the official NuvioTV client: UP
+// from the first item of either screen reaches it, DOWN goes back. Separate from foco/focoQr so
+// the two screens keep their own focus underneath.
+static int menuFocado;
+static float animMenu;
 static int campoAberto = -1;
 static char email[TECLADO_LONGO + 1], senha[TECLADO_LONGO + 1];
 static char aviso[160];          // erro local ("preencha..."), traduzido no desenho
-static float animFoco[LE_N], animFocoQr[2];
+static float animFoco[LE_N], animFocoQr[3];
 static int esperando;            // e-mail request sent, response not back yet
 static int senhaVisivel;         // "Mostrar" na senha (campo e modal)
 
@@ -64,14 +73,24 @@ static int qrTemRetry(void) {
   SesEstado st = sessao_estado();
   return st == SES_ERRO || st == SES_DESLOGADO;
 }
-static int qrN(void) { return nuvem_pronta() ? (qrTemRetry() ? 2 : 1) : 0; }
+// What the active server offers (servidor.h): the official one has both; a custom server says in
+// its /.well-known/nuvio which ones it has.
+static int temQr(void) { return nuvem_pronta() && servidor_tem_qr(); }
+static int temEmail(void) { return nuvem_pronta() && servidor_tem_email(); }
+// The QR screen's buttons, top to bottom: "Tentar de novo" (on error), "Entrar com e-mail e senha"
+// (when the server has it), "Usar sem conta" (always: sessao.h local-only mode). A build without
+// a server has only the last one.
+static int qrRetry(void) { return nuvem_pronta() && qrTemRetry(); }
+static int qrN(void) { return qrRetry() + (temEmail() ? 1 : 0) + 1; }
 // Index of the "e-mail" button on the QR screen.
-static int qrEmail(void) { return qrTemRetry() ? 1 : 0; }
+static int qrEmail(void) { return temEmail() ? qrRetry() : -1; }
+static int qrLocal(void) { return qrN() - 1; }
 
 static void abrirEmail(void) {
   modo = LG_EMAIL; foco = email[0] ? LE_SENHA : LE_EMAIL; aviso[0] = 0;
 }
 static void voltarQr(void) {
+  if (!temQr()) return;   // a custom server that signs in by e-mail only has no QR screen
   modo = LG_QR; focoQr = 0; aviso[0] = 0;
   apagarTexto(senha, sizeof senha);
   if (!sessao_logada() && sessao_estado() != SES_AGUARDANDO &&
@@ -103,18 +122,20 @@ static void enviar(void) {
   // The password leaves the screen's memory right away: if wrong, the person types it again.
   apagarTexto(senha, sizeof senha);
 }
+static void entrarLocal(void);
 static void okEmail(void) {
   switch (foco) {
     case LE_EMAIL: case LE_SENHA: abrirCampo(foco); break;
     case LE_MOSTRAR: senhaVisivel = !senhaVisivel; break;
     case LE_ENTRAR: enviar(); break;
+    case LE_LOCAL: entrarLocal(); break;
     default: voltarQr(); break;
   }
 }
 
 // Pointer and finger: the target sets the focus; the OK (of the pointer) does the rest.
-static void ptFocoEmail(int i, int b) { (void)b; if (modo == LG_EMAIL) foco = i; }
-static void ptFocoQr(int i, int b) { (void)b; if (modo == LG_QR) focoQr = i; }
+static void ptFocoEmail(int i, int b) { (void)b; if (modo == LG_EMAIL) { foco = i; menuFocado = 0; } }
+static void ptFocoQr(int i, int b) { (void)b; if (modo == LG_QR) { focoQr = i; menuFocado = 0; } }
 
 static GLuint texQr;
 static char   qrDe[512];
@@ -180,36 +201,78 @@ void login_iniciar(void) {
   modo = LG_QR; foco = LE_EMAIL; focoQr = 0; campoAberto = -1; aviso[0] = 0; esperando = 0;
   senhaVisivel = 0;
   apagarTexto(senha, sizeof senha);
+  menuFocado = 0;   // a build without a server focuses "Usar sem conta", its only button
+  animMenu = 0.0f;
+  // THE SIGN-IN SCREEN ALWAYS STARTS ON THE OFFICIAL SERVER: a private server lives only while its
+  // account is signed in. Getting here without one (app start, "Sair da conta", a session lost)
+  // forgets it; whoever wants it again types the address in the ⋮ menu.
+  if (servidor_proprio() && !sessao_logada()) servidor_esquecer();
+  lsrv_iniciar();
+  // The QR screen is the default, on the official server and on a custom one that offers it; a
+  // server with only e-mail sign-in opens on the form.
+  if (!temQr() && temEmail()) { abrirEmail(); return; }
+  if (!nuvem_pronta()) return;
   // Requests the code RIGHT AWAY, without waiting for OK: the person who has just installed the app has nothing to decide on this screen, and an "entrar"
   // button before the code only adds a tap and a few seconds of waiting after it.
   if (!sessao_logada()) sessao_login_comecar();
+}
+
+// The server changed (loginservidor.c already wiped the previous account): the flow restarts on
+// the new one, on the screen it supports.
+static void servidorTrocado(void) {
+  aviso[0] = 0; esperando = 0; menuFocado = 0;
+  apagarTexto(senha, sizeof senha);
+  modo = LG_QR; focoQr = 0;
+  if (!nuvem_pronta()) return;
+  if (!temQr() && temEmail()) { abrirEmail(); return; }
+  if (temQr()) sessao_login_comecar();
+}
+
+// LOCAL-ONLY MODE: no account, no server. The login flow in progress stops (no QR poll left
+// asking); app.c sees login_local() on the next frame and opens the home.
+static void entrarLocal(void) {
+  apagarTexto(senha, sizeof senha);
+  servidor_esquecer();   // local-only mode uses no server; the next sign-in starts official
+  sessao_entrar_local();
 }
 
 void login_evento(const SDL_Event *e) {
   SDL_Keycode k;
   int ok, voltar;
   if (teclado_aberto()) { teclado_evento(e); return; }
+  if (lsrv_evento(e)) return;
   if (e->type != SDL_KEYDOWN) return;
   k = e->key.keysym.sym;
   ok = (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) && !e->key.repeat;
   voltar = k == SDLK_AC_BACK || k == SDLK_ESCAPE || e->key.keysym.scancode == NV_SCANCODE_BACK;
+  if (menuFocado) {
+    if (ok) { lsrv_abrir(); return; }
+    if (k == SDLK_DOWN) { menuFocado = 0; return; }
+    if (!voltar) return;
+  }
   if (modo == LG_EMAIL) {
     if (voltar) { voltarQr(); return; }
     if (sessao_estado() == SES_EMAIL) return;   // esperando o servidor
     // Show sits to the right of the password: up/down skip it.
-    if (k == SDLK_UP)
-      foco = foco == LE_QR ? LE_ENTRAR : foco == LE_ENTRAR ? LE_SENHA : LE_EMAIL;
+    if (k == SDLK_UP && foco == LE_EMAIL) menuFocado = 1;
+    else if (k == SDLK_UP)
+      foco = foco == LE_LOCAL ? (temQr() ? LE_QR : LE_ENTRAR) :
+             foco == LE_QR ? LE_ENTRAR : foco == LE_ENTRAR ? LE_SENHA : LE_EMAIL;
     else if (k == SDLK_DOWN)
-      foco = foco == LE_EMAIL ? LE_SENHA : foco == LE_ENTRAR || foco == LE_QR ? LE_QR : LE_ENTRAR;
+      foco = foco == LE_EMAIL ? LE_SENHA :
+             foco == LE_ENTRAR ? (temQr() ? LE_QR : LE_LOCAL) :
+             foco == LE_QR || foco == LE_LOCAL ? LE_LOCAL : LE_ENTRAR;
     else if (k == SDLK_RIGHT && foco == LE_SENHA) foco = LE_MOSTRAR;
     else if (k == SDLK_LEFT && foco == LE_MOSTRAR) foco = LE_SENHA;
     else if (ok) okEmail();
     return;
   }
   if (k == SDLK_UP && focoQr > 0) focoQr--;
+  else if (k == SDLK_UP) menuFocado = 1;
   else if (k == SDLK_DOWN && focoQr + 1 < qrN()) focoQr++;
   else if (ok && qrN()) {
     if (focoQr >= qrN()) focoQr = qrN() - 1;
+    if (focoQr == qrLocal()) { entrarLocal(); return; }
     if (focoQr == qrEmail()) { abrirEmail(); return; }
     // "Tentar de novo". OK only makes sense when there is something to redo. With the code on screen the only button is the e-mail one: restarting the flow would
     // replace the code the person has just typed on the phone.
@@ -224,7 +287,13 @@ void login_atualizar(float dt, Uint32 agora) {
   animBotao = anim_mola(animBotao, 1.0f, dt, NV_MOLA_FOCO);
   pulso += dt;
   teclado_atualizar(dt, agora);
-  r = teclado_resultado();
+  if (lsrv_atualizar(dt)) servidorTrocado();
+  // The menu's URL field takes the keyboard result before the e-mail form does.
+  if (lsrv_campo_aberto()) {
+    r = teclado_resultado();
+    if (r != TECLADO_NADA) lsrv_teclado(r);
+    r = TECLADO_NADA;
+  } else r = teclado_resultado();
   if (r != TECLADO_NADA && campoAberto >= 0) {
     int seguir = 0;
     if (campoAberto == LE_SENHA) senhaVisivel = !teclado_mascarado();
@@ -251,11 +320,15 @@ void login_atualizar(float dt, Uint32 agora) {
     if (modo == LG_EMAIL && !sessao_logada()) foco = LE_SENHA;
   }
   if (focoQr >= qrN() && qrN()) focoQr = qrN() - 1;
-  for (i = 0; i < LE_N; i++)
-    animFoco[i] = anim_mola(animFoco[i], modo == LG_EMAIL && foco == i && !teclado_aberto() ? 1.0f : 0.0f,
-                            dt, NV_MOLA_FOCO);
-  for (i = 0; i < 2; i++)
-    animFocoQr[i] = anim_mola(animFocoQr[i], modo == LG_QR && focoQr == i ? 1.0f : 0.0f, dt, NV_MOLA_FOCO);
+  { int livre = !teclado_aberto() && !lsrv_aberto() && !menuFocado;
+    for (i = 0; i < LE_N; i++)
+      animFoco[i] = anim_mola(animFoco[i], modo == LG_EMAIL && foco == i && livre ? 1.0f : 0.0f,
+                              dt, NV_MOLA_FOCO);
+    for (i = 0; i < 3; i++)
+      animFocoQr[i] = anim_mola(animFocoQr[i], modo == LG_QR && focoQr == i && livre ? 1.0f : 0.0f,
+                                dt, NV_MOLA_FOCO); }
+  animMenu = anim_mola(animMenu, menuFocado && !lsrv_aberto() && !teclado_aberto() ? 1.0f : 0.0f,
+                       dt, NV_MOLA_FOCO);
 }
 
 // Pilula de botao: cheia e clara no foco, vidro discreto fora dele.
@@ -340,8 +413,13 @@ static void desenharEmail(float y, Uint32 agora) {
   pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, st == SES_EMAIL ? "Entrando…" : "Entrar",
          animFoco[LE_ENTRAR], 1.0f, ptFocoEmail, LE_ENTRAR);
   y += LG_PILL_H + 24.0f;
-  pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Usar o código QR",
-         animFoco[LE_QR], 1.0f, ptFocoEmail, LE_QR);
+  if (temQr()) {
+    pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Usar o código QR",
+           animFoco[LE_QR], 1.0f, ptFocoEmail, LE_QR);
+    y += LG_PILL_H + 24.0f;
+  }
+  pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Usar sem conta",
+         animFoco[LE_LOCAL], 1.0f, ptFocoEmail, LE_LOCAL);
   y += LG_PILL_H + 36.0f;
   if (aviso[0]) linhaCentrada(TXT_BODY, aviso, 236, 108, 108, y, 1.0f);
   else if (st != SES_EMAIL && falha[0]) {
@@ -349,6 +427,26 @@ static void desenharEmail(float y, Uint32 agora) {
     TxtLinha l = txt_linha_corta(TXT_BODY, falha, 236, 108, 108, 255, LG_BLOCO_W);
     txt_desenhar_alpha(l, (NV_TELA_W - l.w) * 0.5f, y, 1.0f);
   }
+}
+
+static void ptMenu(int i, int b) { (void)i; (void)b; if (!lsrv_aberto()) menuFocado = 1; }
+
+// What goes over the screen: the server menu and its dialogs, then the keyboard (which the menu's
+// URL field opens too).
+static void desenharCamadas(Uint32 agora) {
+  lsrv_desenhar();
+  teclado_desenhar(agora);
+}
+
+// The QR screen's stack: "Entrar com e-mail e senha" (only when the server has e-mail sign-in),
+// then "Usar sem conta" right under it.
+static void botoesQr(float y, float alpha) {
+  if (temEmail()) {
+    pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Entrar com e-mail e senha",
+           animFocoQr[qrEmail()], alpha, ptFocoQr, qrEmail());
+    y += LG_PILL_H + 24.0f;
+  }
+  pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Usar sem conta", animFocoQr[qrLocal()], alpha, ptFocoQr, qrLocal());
 }
 
 void login_desenhar(Uint32 agora) {
@@ -363,14 +461,16 @@ void login_desenhar(Uint32 agora) {
   ponteiro_camada();
   ponteiro_alvo(0, 0, NV_TELA_W, NV_TELA_H, NULL, NULL, 0, 0);
 
-  logoapp_marca((GfxRect){ NV_MARGEM_X, NV_MARGEM_Y, 72.0f, 72.0f }, 1.0f);
+  // The server menu at the top left, as NuvioTV; the logo moves to its right.
+  lsrv_botao_desenhar(NV_MARGEM_X, NV_MARGEM_Y + (72.0f - LSRV_BOTAO_TAM) * 0.5f, animMenu, ptMenu, 0);
+  logoapp_marca((GfxRect){ NV_MARGEM_X + LSRV_BOTAO_TAM + 20.0f, NV_MARGEM_Y, 72.0f, 72.0f }, 1.0f);
 
   y = 118.0f;
   y += tituloLogin(y);
 
   if (modo == LG_EMAIL && nuvem_pronta()) {
     desenharEmail(y, agora);
-    teclado_desenhar(agora);
+    desenharCamadas(agora);
     return;
   }
 
@@ -380,16 +480,17 @@ void login_desenhar(Uint32 agora) {
     linhaCentrada(TXT_HEADLINE, "Este pacote foi montado sem servidor.",
                   236, 108, 108, y, 1.0f);
     linhaCentrada(TXT_BODY,
-                  "Quem gerou o .ipk precisa informar a URL e a chave do projeto.",
+                  "Use o app sem conta, ou conecte um servidor próprio pelo menu.",
                   176, 178, 186, y + 62.0f, 1.0f);
+    botoesQr(y + 160.0f, 1.0f);
+    desenharCamadas(agora);
     return;
   }
 
   switch (st) {
     case SES_PEDINDO:
       linhaCentrada(TXT_HEADLINE, "Preparando o código…", 210, 212, 220, y, 1.0f);
-      pilula(NV_TELA_W * 0.5f, y + 110.0f, LG_EMAIL_PILL_W, "Entrar com e-mail e senha",
-             animFocoQr[0], 1.0f, ptFocoQr, 0);
+      botoesQr(y + 110.0f, 1.0f);
       break;
 
     case SES_AGUARDANDO: {
@@ -424,8 +525,7 @@ void login_desenhar(Uint32 agora) {
         linhaCentrada(TXT_CAPTION, "Aguardando a autorização…",
                       150, 152, 160, y, 0.45f + 0.40f * a); }
       y += 64.0f;
-      pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Entrar com e-mail e senha",
-             animFocoQr[0], 1.0f, ptFocoQr, 0);
+      botoesQr(y, 1.0f);
       break;
     }
 
@@ -446,11 +546,12 @@ void login_desenhar(Uint32 agora) {
       y += 96.0f;
       pilula(NV_TELA_W * 0.5f, y, LG_EMAIL_PILL_W, "Tentar de novo",
              animFocoQr[0], animBotao, ptFocoQr, 0);
-      pilula(NV_TELA_W * 0.5f, y + LG_PILL_H + 24.0f, LG_EMAIL_PILL_W, "Entrar com e-mail e senha",
-             animFocoQr[1], animBotao, ptFocoQr, 1);
+      botoesQr(y + LG_PILL_H + 24.0f, animBotao);
       break;
     }
   }
+  desenharCamadas(agora);
 }
 
-int login_concluido(void) { return sessao_logada(); }
+int login_concluido(void) { return sessao_dentro(); }
+int login_local(void) { return sessao_local(); }

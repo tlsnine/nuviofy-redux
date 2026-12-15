@@ -2,6 +2,7 @@ void servidores_esquecer_todos(void);   // servidores.c: wipe every profile's to
 #include "sync.h"
 #include <time.h>
 #include "sessao.h"
+#include "addonslocal.h"
 #include "nuvem.h"
 #include "perfis.h"
 #include "perfisessao.h"
@@ -2079,7 +2080,9 @@ int sync_editar_addon(const char *de, const char *para, const char *nome) {
   int perfil = perfis_ativo(), perfilAddons = perfis_ativo_addons(), n, ne, i, k;
   unsigned geracao = contacache_geracao();
   int donoLista = addons_perfil_da_lista();
-  if (!sessao_logada() || (donoLista && donoLista != perfil)) return SYNC_ADD_SEM_CONTA;
+  // Local-only mode (sessao.h): the same checks, then the list changes on this TV only.
+  int local = !sessao_logada() && sessao_local();
+  if (!local && (!sessao_logada() || (donoLista && donoLista != perfil))) return SYNC_ADD_SEM_CONTA;
   memset(&nova, 0, sizeof nova);
   snprintf(nova.a.nome, sizeof nova.a.nome, "%s", nome && *nome ? nome : "Addon");
   if (para) {
@@ -2099,6 +2102,12 @@ int sync_editar_addon(const char *de, const char *para, const char *nome) {
   if (!para && i < 0) return SYNC_ADD_INVALIDO;
   // An empty list is refused everywhere (it looks like a failed read), so the last one stays.
   if (!para && n <= 1) return SYNC_ADD_ULTIMO;
+  if (local) {
+    n = edicoesAplicar(&nova, 1, l, n);
+    if (!addons_definir_lista(l, n)) return SYNC_ADD_INVALIDO;
+    addonslocal_gravar();
+    return SYNC_ADD_OK;
+  }
   snprintf(usuario, sizeof usuario, "%s", sessao_usuario());
 
   pthread_mutex_lock(&addonsToggleTrava);

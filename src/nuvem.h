@@ -18,6 +18,19 @@
 // Returns 1 when there is a url and a key.
 int nuvem_configurar(const char *dirArte);
 
+// ACTIVE ENDPOINT AT RUNTIME (self-hosted server, servidor.c). `url` NULL goes back to the
+// defaults captured by nuvem_configurar (build values / art/nuvem.txt = "Nuvio Cloud").
+// Only call it while signed out: the caller wipes the previous account first (servidor.c),
+// so no token from one server is ever sent to another.
+void        nuvem_definir(const char *url, const char *chave, const char *baseLogin);
+int         nuvem_modo_proprio(void);    // 1 when a self-hosted server is active
+int         nuvem_padrao_pronto(void);   // 1 when the build has its own (cloud) server
+const char *nuvem_padrao_url(void);
+const char *nuvem_padrao_anon(void);
+// 1 for a Supabase publishable key (sb_publishable_...), which is not a JWT and so never goes
+// as a Bearer: without a user token such requests carry only `apikey`.
+int         nuvem_chave_publicavel(const char *chave);
+
 int         nuvem_pronta(void);
 const char *nuvem_url(void);
 const char *nuvem_anon(void);

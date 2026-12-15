@@ -29,6 +29,9 @@ void ajustes_dir(const char *dir);
 void ajustes_evento(const SDL_Event *e);
 void ajustes_atualizar(float dt, Uint32 agora);
 void ajustes_fontes_atualizar(void);
+// Wipes EVERYTHING of the account on this TV (session, Trakt/Simkl/Floppy/WeTrakr, home rows,
+// pinned lists, sync caches). "Sair da conta" and the self-hosted server switch use it.
+void ajustes_esquecer_conta(void);
 void ajustes_desenhar(Uint32 agora);
 int  ajustes_quer_sair(void);
 // 1 quando a linha "Addons" foi acionada. Lido e zerado na chamada.

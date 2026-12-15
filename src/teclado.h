@@ -68,7 +68,9 @@ void teclado_permitir_vazio(int permitir);
 // EMAIL and SENHA (#216) also remove the phone mode: whoever signs in by e-mail is whoever has no phone at
 // hand. EMAIL gets 13 columns and a row of shortcuts (.com, @gmail.com...); SENHA gets "mostrar/ocultar".
 // Where the system keyboard opens on its own (Android), it already opens here.
-enum { TECLADO_TIPO_TEXTO = 0, TECLADO_TIPO_EMAIL, TECLADO_TIPO_SENHA };
+// URL (self-hosted server address): asks the system for the address keyboard (no autocorrect, "/" and
+// "." on the first page); the grid and the phone stay available.
+enum { TECLADO_TIPO_TEXTO = 0, TECLADO_TIPO_EMAIL, TECLADO_TIPO_SENHA, TECLADO_TIPO_URL };
 void teclado_tipo(int tipo);
 // Password: dots (1) or text (0). Whoever opens can start by showing it; whoever closes reads what the
 // person chose.

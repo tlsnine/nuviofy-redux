@@ -77,9 +77,11 @@
 #include <stdatomic.h>
 #include <time.h>
 #include "nuvem.h"
+#include "servidor.h"
 #ifdef NV_ANDROID
 #include <sys/system_properties.h>
 #endif
+#include "addonslocal.h"
 #include "sessao.h"
 #include "perfis.h"
 #include "sync.h"
@@ -1706,6 +1708,10 @@ int main(int argc, char **argv) {
   // ja rodou la em cima, antes da janela — ver a nota do 4K.)
   NV_ETAPA("conta");
   nuvem_configurar(dirArte);
+  // Self-hosted server (servidor.h): the saved one goes active BEFORE the session is read, so
+  // the session restored next is the one that belongs to it. A switch wipes the whole account.
+  servidor_ao_trocar(ajustes_esquecer_conta);
+  servidor_carregar();
   sessao_iniciar();
   perfis_carregar_ativo();
   // Vinculos feitos NESTA TV. Vem antes de trakt_carregar (que le o arquivo do
@@ -1751,6 +1757,8 @@ int main(int argc, char **argv) {
   // lista de exemplo — nunca fica sem nada para mostrar. addons.c olha a pasta
   // gravavel primeiro: a lista da CONTA e guardada la e sobrevive a recarga.
   addons_carregar(dirArte);
+  // Local-only mode (sessao.h): the addons added on this TV go over the package list.
+  if (sessao_local() && !sessao_logada()) addonslocal_carregar();
   wsenvio_iniciar();   // retoma o diario mesmo sem nova reproducao
   // Plugins Nuvio (F09, desligados por padrao): estado da conta+perfil e a
   // ligacao como mais uma origem da busca de fontes.

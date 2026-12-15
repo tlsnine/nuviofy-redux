@@ -188,6 +188,8 @@ char *sessao_rpc(const char *funcao, const char *corpo, int *st) {
   return strdup("[]");
 }
 int  sessao_logada(void)          { return 1; }
+int  sessao_local(void)           { return 0; }   // local-only mode (sessao.h): off here
+int  addonslocal_gravar(void)     { return 0; }
 const char *sessao_usuario(void)  { return "conta-a"; }
 int perfis_puxar_sessao(uint64_t s, const char *u, const char *t) { (void)s; (void)u; (void)t; return perfis_puxar(); }
 void perfis_invalidar_sessao(void) {}

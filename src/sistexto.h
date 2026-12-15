@@ -65,7 +65,7 @@ int   st_teclado_do_app(void);
 int   st_ime_abrir(int dono, const char *inicial, int max);
 // Type of the NEXT st_ime_abrir (consumed by it): Android opens the e-mail or the
 // password keyboard (no suggestions, does not learn what was typed).
-enum { ST_IME_TEXTO = 0, ST_IME_EMAIL = 1, ST_IME_SENHA = 2 };
+enum { ST_IME_TEXTO = 0, ST_IME_EMAIL = 1, ST_IME_SENHA = 2, ST_IME_URL = 3 };
 void  st_ime_tipo(int tipo);
 // Starts dictation (permission, the app's recogniser, or the fallback steps).
 int   st_voz_iniciar(int dono);

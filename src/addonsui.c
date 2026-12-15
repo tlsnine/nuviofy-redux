@@ -9,6 +9,7 @@
 #include "sync.h"
 #include "ajustes.h"
 #include "ilha.h"
+#include "addonslocal.h"
 #include "sessao.h"
 #include "fontefalha.h"
 #include "streams.h"
@@ -119,7 +120,13 @@ void addonsui_abrir(void) {
 //
 // ON LEAVING THE SCREEN, not on each key: whoever turns five addons on at once pays one cycle and not five. The cycle takes ~20 s on this TV, so the difference is not theoretical.
 int addonsui_quer_sair(void) {
-  if (sair && mexeu) { mexeu = 0; desc_tirar_fileiras_de_addons_ausentes(); desc_repetir(); }
+  if (sair && mexeu) {
+    mexeu = 0;
+    // Local-only mode keeps the on/off of each addon on this TV (addonslocal.h); with an account
+    // the sync carries it.
+    if (sessao_local() && !sessao_logada()) addonslocal_gravar();
+    desc_tirar_fileiras_de_addons_ausentes(); desc_repetir();
+  }
   return sair;
 }
 
@@ -127,7 +134,8 @@ int addonsui_quer_sair(void) {
 static void sincronizar(void) {
   if (!sessao_logada()) {
     ilha_avisar("sync-addons", ILHA_INFO, "aj_rotate-cw",
-                i18n("Entre na conta Nuvio para sincronizar os addons."), 4000u, 0);
+                i18n(sessao_local() ? "Sem conta, os addons ficam só nesta TV."
+                                    : "Entre na conta Nuvio para sincronizar os addons."), 4000u, 0);
     return;
   }
   if (sync_manual_addons_rodando()) return;   // already on air: the button does not stack
@@ -202,7 +210,7 @@ static void ok(void) {
   }
   if (foco == 0) {
     if (confRodando) snprintf(aviso, sizeof aviso, "%s", i18n("Conferindo o endereço…"));
-    else if (!sessao_logada()) dizer(SYNC_ADD_SEM_CONTA, NULL);
+    else if (!sessao_logada() && !sessao_local()) dizer(SYNC_ADD_SEM_CONTA, NULL);
     else pedirEndereco();
   }
   else if (foco == n + PRIMEIRO) sincronizar();

@@ -15,7 +15,7 @@ for source in src/*.c src/dts/*.c; do
 done
 cc "${sources[@]}" tests/herologo_shot.c -Isrc -DNV_TOUCH_UI -DNV_SHOT_HOOKS \
   -o "$shot_data/shot" -O1 -g \
-  -DNV_SUPABASE_URL='""' -DNV_SUPABASE_ANON_KEY='""' -DNV_TV_LOGIN_BASE='""' \
+  -DNV_SEM_OFICIAL -DNV_SUPABASE_URL='""' -DNV_SUPABASE_ANON_KEY='""' -DNV_TV_LOGIN_BASE='""' \
   -DNV_TRAKT_CLIENT_ID='""' -DNV_TRAKT_CLIENT_SECRET='""' \
   -DNV_SIMKL_CLIENT_ID='""' -DNV_SIMKL_APP='""' -DNV_TMDB_API_KEY='""' \
   -I/opt/homebrew/include -I/opt/homebrew/include/SDL2 \

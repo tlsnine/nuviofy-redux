@@ -64,6 +64,7 @@ listas-p*.txt
 !/INSTALAR.md
 !/AVISOS.md
 !/REVIEW.md
+!/SELF_HOSTED_SERVER.md
 /docs/*.md
 /design/**/*.md
 /tests/*.md

@@ -507,9 +507,16 @@ void rede_avisar_host(void (*f)(const char *url, int codigo, int http, unsigned 
 //     rede_url_final for rede_url_final_vidaa precisely so this distinction is not
 //     needed here: that function NEVER tries the proxy (see below) and returns
 //     "unknown" instead of "dead" when the block happens.
+// The ACTIVE account server, not the build one: a self-hosted server (servidor.c) is
+// chosen at runtime. Weak so the rede.c test builds without nuvem.c keep linking.
+extern const char *nuvem_url(void) __attribute__((weak));
 static int vidaaNuncaProxiar(const char *url) {
   if (NV_REC_URL[0] && !strncmp(url, NV_REC_URL, strlen(NV_REC_URL))) return 1;
   if (!strncmp(url, NV_VIDAA_PROXY_URL, strlen(NV_VIDAA_PROXY_URL))) return 1;
+  if (nuvem_url) {
+    const char *conta = nuvem_url();
+    if (conta && conta[0] && !strncmp(url, conta, strlen(conta))) return 1;
+  }
 #ifdef NV_SUPABASE_URL
   if (NV_SUPABASE_URL[0] && !strncmp(url, NV_SUPABASE_URL, strlen(NV_SUPABASE_URL))) return 1;
 #endif

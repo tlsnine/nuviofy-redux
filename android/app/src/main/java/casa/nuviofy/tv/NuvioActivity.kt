@@ -1093,7 +1093,7 @@ class NuvioActivity : SDLActivity() {
     }
 
     // Called by the C (android_st_teclado). Does not block.
-    // `pedido` = max | tipo << 16 (tipo: 0 text, 1 e-mail, 2 password; ST_IME_* in src/sistexto.h).
+    // `pedido` = max | tipo << 16 (tipo: 0 text, 1 e-mail, 2 password, 3 URL; ST_IME_* in src/sistexto.h).
     // Password: keyboard with no suggestions and no learning of the text.
     fun abrirTeclado(inicial: String, pedido: Int): Boolean {
         val max = pedido and 0xFFFF
@@ -1104,6 +1104,9 @@ class NuvioActivity : SDLActivity() {
             c.inputType = when (tipo) {
                 1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
                 2 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                // Server address (self-host): "/" and "." on the first page, no autocorrect.
+                3 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 else -> InputType.TYPE_CLASS_TEXT
             }
             c.setSingleLine(true)

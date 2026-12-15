@@ -30,6 +30,9 @@ static void identidadePerfilTravar(void) {
 }
 
 #define ARQ_SESSAO "sessao.txt"
+#define ARQ_LOCAL  "modo-local.txt"
+// Local-only mode (sessao.h). Main thread only: read at sessao_iniciar, changed by the screens.
+static int modoLocal;
 // MEASURED: the start response itself carries `poll_interval_seconds` (3 on today's
 // server). This value is only the default for when it does not come: the real
 // interval comes from the server, which is the one that knows what cost it can bear.
@@ -778,9 +781,15 @@ static void soltar(void *(*rotina)(void *)) {
 }
 
 void sessao_iniciar(void) {
-  char *buf = dados_ler(ARQ_SESSAO);
-  char *l1, *l2, *l3;
-  if (!buf) return;
+  char *buf, *l1, *l2, *l3;
+  { char *m = dados_ler(ARQ_LOCAL);
+    modoLocal = m && m[0] == '1';
+    free(m); }
+  buf = dados_ler(ARQ_SESSAO);
+  if (!buf) {
+    if (modoLocal) printf("[sessao] modo local (sem conta)\n");
+    return;
+  }
   l1 = buf;
   l2 = strchr(l1, '\n');
   if (l2) { *l2++ = 0; l3 = strchr(l2, '\n'); if (l3) *l3++ = 0; } else l3 = NULL;
@@ -805,7 +814,26 @@ void sessao_iniciar(void) {
   if (acesso[0] && !anonima) {
     estado = SES_LOGADO;
     printf("[sessao] sessao restaurada (%s)\n", sub[0] ? sub : "sem sub");
-  }
+    // An account wins over a leftover local-mode flag (both can only coexist after a crash
+    // between the sign-in and the flag being cleared).
+    if (modoLocal) sessao_sair_local();
+  } else if (modoLocal) printf("[sessao] modo local (sem conta)\n");
+}
+
+int sessao_local(void) { return modoLocal; }
+int sessao_dentro(void) { return modoLocal || sessao_logada(); }
+void sessao_entrar_local(void) {
+  sessao_cancelar();   // the QR poll stops asking the server
+  modoLocal = 1;
+  dados_gravar(ARQ_LOCAL, "1\n");
+  dados_sincronizar_logo();
+  printf("[sessao] modo local ligado\n");
+}
+void sessao_sair_local(void) {
+  if (!modoLocal) return;
+  modoLocal = 0;
+  dados_apagar(ARQ_LOCAL);
+  printf("[sessao] modo local desligado\n");
 }
 
 SesEstado   sessao_estado(void)   { return estado; }
@@ -917,6 +945,8 @@ void sessao_passo(unsigned agoraMs) {
     }
   }
 }
+
+int sessao_ocupada(void) { return fioVivo || emailPedido; }
 
 void sessao_cancelar(void) {
   if (estado == SES_PEDINDO || estado == SES_AGUARDANDO ||

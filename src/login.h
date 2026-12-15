@@ -23,6 +23,8 @@ void login_atualizar(float dt, Uint32 agora);
 void login_desenhar(Uint32 agora);
 
 // 1 when the screen has finished its work (there is a session) and the app should move on.
-int  login_concluido(void);
+int  login_concluido(void);   // signed in, or local-only mode chosen (sessao_dentro)
+// The person chose "Usar sem conta" (sessao.h local-only mode): open the home, no account cycle.
+int  login_local(void);
 
 #endif

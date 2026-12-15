@@ -13,7 +13,7 @@ ctr_run --rm --network none -v "$PWD:/work:ro" -w /work \
   done
   arm-webos-linux-gnueabi-gcc $sources /tmp/p2pmotor.o -o /tmp/nuvio-vidro-c9.arm \
     -O1 -DNV_WEBOS \
-    -DNV_SUPABASE_URL=\"\" -DNV_SUPABASE_ANON_KEY=\"\" -DNV_TV_LOGIN_BASE=\"\" \
+    -DNV_SEM_OFICIAL -DNV_SUPABASE_URL=\"\" -DNV_SUPABASE_ANON_KEY=\"\" -DNV_TV_LOGIN_BASE=\"\" \
     -DNV_TRAKT_CLIENT_ID=\"\" -DNV_TRAKT_CLIENT_SECRET=\"\" \
     -DNV_SIMKL_CLIENT_ID=\"\" -DNV_SIMKL_APP=\"\" -DNV_TMDB_API_KEY=\"\" \
     -I"$sr/usr/include" -I"$sr/usr/include/SDL2" \
